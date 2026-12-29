@@ -14,7 +14,7 @@ import { dialogueMaxTokens } from './characterApi';
  *     最多 5 轮（跟 worker 工具循环同口径）；每一轮的正文都走一遍下面 3~13 步
  *  3. ChatParser.parseAndExecuteActions — POKE/TRANSFER/MUSIC/ADD_EVENT/schedule
  *  4. thinking chain 抽取 (reasoning_content + <think>)
- *  4.5 [[IMAGE_GEN: 画面描述]] → 调默认生图预设生成图片消息并保存相册
+ *  4.5 [[IMAGE_GEN: 画面描述]] → image_gen_card 卡片（用户点击「生成图片」后再调生图预设）
  *  5. [html]...[/html] → html_card 消息
  *  6. ChatParser.sanitize(text, {keepCitations:true})
  *  7. [[INNER_STATE:...]] 兜底剥
@@ -45,7 +45,7 @@ import { safeFetchJson } from './safeApi';
 import { withReasoningEffort } from './reasoningEffort';
 import { isTruncatedCompletionAtOutputLimit } from './outputLimit';
 import { extractHtmlBlocks } from './htmlPrompt';
-import { degradeImageGenTags, extractImageGenPrompts, generateImageFromPreset, getDefaultImageGenPreset } from './imageGenPresets';
+import { extractImageGenPrompts } from './imageGenPresets';
 import {
     AgenticToolCtx,
     parseDiaryDate,
@@ -60,11 +60,10 @@ import {
     runXhsMyProfile,
     runXhsDetail,
 } from './agenticTools';
-import { getLocalDateKey } from './localDate';
 import { normalizeAssistantActionFormatting } from './assistantActionFormat';
 import { markAmsgStateDirty } from './amsgStateSync';
 import { announceScheduleChanges, applyAssistantScheduleChanges } from './scheduleChange';
-import { isBlobRef, migrateDataUrlToRef } from './blobRef';
+import { isBlobRef } from './blobRef';
 import { consumeSARChatSurfaceChunk, type SARModuleSurfaceMeta } from './vrWorld/sarModuleRuntime';
 import { BLANK_REPLY_FALLBACK, bilingualBubbleContent, isBlankReply, stripLeakedSourceTags } from './sanitize';
 import { INSTALLED_APPS } from '../constants';
@@ -101,6 +100,10 @@ export function buildReplySnapshotContent(msg: { type?: string; content: string 
     const looksLikeMedia = /^(data:|https?:\/\/)/i.test(trimmed) || isBlobRef(trimmed);
     if (msg.type === 'emoji') return '[表情包]';
     if (msg.type === 'image' || looksLikeMedia) return '[图片]';
+    if (msg.type === 'image_gen_card') {
+        const prompt = content.trim();
+        return prompt ? `[图片卡片] ${prompt.length > 10 ? prompt.slice(0, 10) + '...' : prompt}` : '[图片卡片]';
+    }
     // 正文是写给模型的整段文字，截前几个字没有意义，用列表里那句摘要
     if (msg.type === 'social_card' || msg.type === 'social_profile_card') return chatPreviewText({ type: msg.type, content });
     return content.length > 10 ? content.slice(0, 10) + '...' : content;
@@ -1862,79 +1865,33 @@ export async function applyAssistantPostProcessing(
             return merged;
         };
 
-        // ─── Step 4.5: 生图 [[IMAGE_GEN: 画面描述]] ───
+        // ─── Step 4.5: 生图卡片 [[IMAGE_GEN: 画面描述]] ───
+        // 只把标签转成带画面描述和「生成图片」按钮的卡片，不自动请求生图接口；
+        // 用户点击按钮后由 ImageGenCard 调用当前默认生图预设并更新这条消息。
         let imageGenShown = false;
         if (/\[\[IMAGE_GEN\s*[:：]/i.test(aiContent)) {
-            const preset = getDefaultImageGenPreset();
-            if (!preset) {
-                // 没有可用预设（未配置 / 被删 / 模型或地址没填全）：标签降级成可读文字，不阻断正文
-                console.warn('[ImageGen] 收到生图标签，但没有可用的默认生图预设，已降级为文字占位', { charId: char.id });
-                aiContent = degradeImageGenTags(aiContent);
-                addToast('未配置生图服务，无法生成图片', 'info');
-            } else {
-                const { prompts, cleanedContent } = extractImageGenPrompts(aiContent);
-                aiContent = cleanedContent;
-                const galleryChatContext = (() => {
-                    const list = (contextMsgs || []).slice(-10).map((m: Message) => {
-                        const sender = m.role === 'user' ? (userProfile?.name || '用户') : char.name;
-                        const preview = m.type === 'image' || m.type === 'emoji'
-                            ? buildReplySnapshotContent({ type: m.type, content: String(m.content || '') })
-                            : String(m.content || '').slice(0, 100);
-                        return `${sender}: ${preview}`;
-                    });
-                    return list.length ? list : undefined;
-                })();
-                for (const prompt of prompts) {
-                    try {
-                        const source = await replyStep(() => generateImageFromPreset(preset, prompt, {
-                            signal: ctx.replyRun?.signal,
-                            meta: { ...apiLogMeta, purpose: '聊天生图' },
-                        }));
-                        const storedContent = source.startsWith('data:')
-                            ? await replyStep(() => migrateDataUrlToRef(source))
-                            : source;
-                        const savedId = await replyStep(() => persistMessage({
-                            charId: char.id,
-                            role: 'assistant',
-                            type: 'image',
-                            content: storedContent,
-                            metadata: {
-                                ...(mcdInheritMeta || {}),
-                                imageGenPrompt: prompt,
-                                imageGenModel: preset.model,
-                                imageGenPresetName: preset.name,
-                            },
-                        } as any));
-                        try {
-                            await replyStep(() => DB.saveGalleryImage({
-                                id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                                charId: char.id,
-                                url: storedContent,
-                                timestamp: ctx.messageTimestamp ?? Date.now(),
-                                sourceMessageId: savedId,
-                                savedDate: getLocalDateKey(new Date()),
-                                chatContext: galleryChatContext,
-                            }));
-                            addToast('图片已生成并保存至相册', 'info');
-                        } catch (galleryErr) {
-                            console.warn('[ImageGen] 生成的图片存相册失败，聊天图片照常保留', galleryErr);
-                            addToast('图片已生成，但保存至相册失败', 'error');
-                        }
-                        imageGenShown = true;
-                        spokeAny = true;
-                        setMessages(await replyStep(readRefreshTail));
-                        await replyStep(async () => new Promise(r => setTimeout(r, 300)));
-                    } catch (err: any) {
-                        // 用户点了停止时这里会抛出取消，不再提示失败
-                        ctx.replyRun?.check();
-                        console.warn('[ImageGen] 聊天生图失败，已跳过这张图片', {
-                            charId: char.id,
-                            preset: preset.name,
-                            model: preset.model,
-                            reason: err?.message || String(err),
-                        });
-                        addToast(`生图失败：${err?.message || '请检查生图服务设置'}`, 'error');
-                    }
+            const { prompts, cleanedContent } = extractImageGenPrompts(aiContent);
+            aiContent = cleanedContent;
+            for (const prompt of prompts) {
+                try {
+                    await replyStep(async () => persistMessage({
+                        charId: char.id,
+                        role: 'assistant',
+                        type: 'image_gen_card',
+                        content: prompt,
+                        metadata: {
+                            ...(mcdInheritMeta || {}),
+                            imageGenPrompt: prompt,
+                            imageGenStatus: 'pending',
+                        },
+                    } as any));
+                    imageGenShown = true;
+                    spokeAny = true;
+                    setMessages(await replyStep(readRefreshTail));
+                    await replyStep(async () => new Promise(r => setTimeout(r, 300)));
+                } catch (e) {
+                    ctx.replyRun?.check();
+                    console.error('[ImageGen] 落库 image_gen_card 失败', e);
                 }
             }
         }

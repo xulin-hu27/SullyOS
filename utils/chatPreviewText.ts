@@ -5,6 +5,7 @@ import { cleanBubbleText } from './sanitize';
 /** Media references are storage identifiers, not user-visible message summaries. */
 export const chatPreviewText = (message: Pick<Message, 'type' | 'content'> & { role?: Message['role'] }): string => {
     if (message.type === 'image') return '[图片]';
+    if (message.type === 'image_gen_card') return '[图片卡片]';
     if (message.type === 'emoji') return '[表情]';
     if (message.type === 'friend_feed_share_card') return '[分享好友圈帖子]';
     if (message.type === 'social_card') return '[分享帖子]';
