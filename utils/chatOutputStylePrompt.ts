@@ -1,4 +1,5 @@
 import { buildHtmlPrompt } from './htmlPrompt';
+import { buildImageGenPrompt, isImageGenAvailable } from './imageGenPrompt';
 import { buildThinkingChainPrompt, type ThinkingChainSettings } from './thinkingChainPrompt';
 import { normalizeTranslationLangLabel } from './translationLang';
 
@@ -13,6 +14,8 @@ export function buildChatOutputStylePrompt(input: {
     htmlMode?: { enabled: boolean; customPrompt?: string };
     thinkingChain?: ThinkingChainSettings;
     sarEnvelopeActive?: boolean;
+    /** 应用内点单/助手等非角色对话不注入生图能力；不传则按本地是否配置了生图预设自动判断。 */
+    imageGenEnabled?: boolean;
 }) {
     const { translationConfig, htmlMode, thinkingChain, sarEnvelopeActive } = input;
     const char = { name: input.charName };
@@ -56,6 +59,12 @@ export function buildChatOutputStylePrompt(input: {
         prompt += `\n\n${buildHtmlPrompt(htmlMode?.customPrompt)}`;
     }
 
+    // ── 5.5 生图能力（仅在设置里配置了可用的生图预设时注入）───
+    const imageGenActive = input.imageGenEnabled ?? isImageGenAvailable();
+    if (imageGenActive) {
+        prompt += `\n\n${buildImageGenPrompt()}`;
+    }
+
     // ── 6. 思考链提示词 ───────────────────────────────────
     const thinkingActive = !!thinkingChain?.enabled;
     if (thinkingChain?.enabled) {
@@ -64,7 +73,7 @@ export function buildChatOutputStylePrompt(input: {
         if (block) prompt += `\n\n${block}`;
     }
 
-    return { prompt, bilingualActive, htmlActive, thinkingActive };
+    return { prompt, bilingualActive, htmlActive, thinkingActive, imageGenActive };
 }
 
 /** 与 ChatApp 已持久化的角色翻译开关和旧版全局语言回退保持一致。 */

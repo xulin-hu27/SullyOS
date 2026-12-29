@@ -48,7 +48,7 @@ export function isDisposableLocalKey(key: string): boolean {
 
 const documents = new Set([
     // 全局配置与选择范围。共有字段和各面具自己的选择分别保存。
-    'os_api_config', 'os_api_presets', 'os_memory_palace_config', 'os_remote_vector_config',
+    'os_api_config', 'os_api_presets', 'os_image_gen_presets', 'os_memory_palace_config', 'os_remote_vector_config',
     'os_cloud_backup_config', 'os_realtime_config', 'os_user_location_privacy_v1',
     'aetheros.mcp.servers', 'space_selection:aetheros.mcp.servers',
     'space_selection:os_realtime_config', 'space_selection:os_user_location_privacy_v1',

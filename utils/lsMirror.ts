@@ -36,6 +36,7 @@ export const MIRRORED_KEYS: readonly string[] = [
     'os_available_models',               // 已拉取的模型列表
     'sullyos_endpoint_models_v1',        // 按端点分桶的模型列表缓存
     'os_api_presets',
+    'os_image_gen_presets',
     'os_realtime_config',
     'os_memory_palace_config',
     'os_remote_vector_config',

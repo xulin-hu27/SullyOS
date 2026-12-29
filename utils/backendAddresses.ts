@@ -37,6 +37,8 @@ const GROUPS: readonly BackendGroup[] = [
     { addresses: { os_realtime_config: ['xhsMcpConfig', 'serverUrl'] } }, // 小红书接口：登录 cookie
     { addresses: { os_remote_vector_config: ['supabaseUrl'] } }, // 远端记忆库：记忆正文，新增和修改时自动上传
     { addresses: { os_cloud_backup_config: cloudBackupPlaces } }, // 云备份：整份备份
+    // 生图服务：多个预设各自带 Base URL 与 API Key，整份键作为一组比较
+    { addresses: { os_image_gen_presets: (config: any) => (Array.isArray(config?.presets) ? config.presets.map((item: any) => item?.baseUrl ?? '') : []) } },
 ];
 /** 用户自己添加的 MCP 服务器，每台是一组：地址、代理地址、令牌、代理密钥和自定义请求头都在同一条里。 */
 const MCP = 'aetheros.mcp.servers', MCP_SELECTION = `space_selection:${MCP}`;

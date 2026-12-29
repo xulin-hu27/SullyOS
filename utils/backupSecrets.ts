@@ -32,6 +32,7 @@ const API_KEY = /apiKey$/i;
 export const LOCAL_SECRET_KEYS: Readonly<Record<string, SecretRule>> = {
     os_api_config: API_KEY,
     os_api_presets: API_KEY,
+    os_image_gen_presets: API_KEY,
     check_phone_api: API_KEY,
     study_api_config: API_KEY,
     world_home_api: API_KEY,

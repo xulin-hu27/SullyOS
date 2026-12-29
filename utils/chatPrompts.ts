@@ -1337,6 +1337,14 @@ ${xhsEnabled ? `${[notionEnabled, feishuEnabled, notionNotesEnabled].filter(Bool
                 }
                 
                 if (m.type === 'image') {
+                     // 角色自己生成并发送的图片：只把画面描述告诉模型，不把图片数据反复塞回上下文浪费 token
+                     if (m.role === 'assistant') {
+                         const genPrompt = typeof m.metadata?.imageGenPrompt === 'string' ? m.metadata.imageGenPrompt.trim() : '';
+                         const ownImageText = genPrompt
+                             ? `${timeStr} [你发送了一张图片：${genPrompt}]`
+                             : `${timeStr} [你发送了一张图片]`;
+                         return { role: m.role, content: ownImageText.trimStart() };
+                     }
                      const visionDescription = options?.useVisionDescriptions
                          && typeof m.metadata?.visionDescription === 'string'
                          ? m.metadata.visionDescription.trim()

@@ -434,7 +434,7 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
     const { prompt: outputStylePrompt, bilingualActive, htmlActive, thinkingActive } = buildChatOutputStylePrompt({
         charName: char.name,
         userName: userProfile?.name,
-        ...(!input.appPrompt ? { translationConfig, htmlMode, thinkingChain, sarEnvelopeActive } : {}),
+        ...(!input.appPrompt ? { translationConfig, htmlMode, thinkingChain, sarEnvelopeActive } : { imageGenEnabled: false }),
     });
     systemPrompt += outputStylePrompt;
 
