@@ -45,7 +45,7 @@ import { safeFetchJson } from './safeApi';
 import { withReasoningEffort } from './reasoningEffort';
 import { isTruncatedCompletionAtOutputLimit } from './outputLimit';
 import { extractHtmlBlocks } from './htmlPrompt';
-import { degradeImageGenTags, extractImageGenPrompts, getDefaultImageGenPreset } from './imageGenPresets';
+import { degradeImageGenTags, extractImageGenPrompts, generateImageFromPreset, getDefaultImageGenPreset } from './imageGenPresets';
 import {
     AgenticToolCtx,
     parseDiaryDate,
