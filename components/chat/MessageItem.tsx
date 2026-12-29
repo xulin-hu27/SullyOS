@@ -48,6 +48,7 @@ import { cleanBubbleText, hasVisibleBubbleText, hasVisibleCharacter } from '../.
 import TokenImg from '../os/TokenImg';
 import EmojiImage from './EmojiImage';
 import ChatImage from './ChatImage';
+import ImageGenCard from './ImageGenCard';
 import { tapArea } from './tapArea';
 import { useImageViewer } from '../os/ImageViewer';
 import { SARSpeechSwitch } from '../sar/SARSpeechSwitch';
@@ -3005,6 +3006,10 @@ const MessageItem = React.memo(({
             </div>
         );
         return commonLayout(card);
+    }
+
+    if (m.type === 'image_gen_card') {
+        return <ImageGenCard m={m} charName={charName} commonLayout={commonLayout} selectionMode={selectionMode} />;
     }
 
     if (m.type === 'html_card') {
