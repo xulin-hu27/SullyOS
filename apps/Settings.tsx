@@ -78,6 +78,7 @@ import { DoubaoSpeechSettings, useDoubaoSpeechDraft } from '../components/settin
 import { COMPANION_VIDEO_PROVIDERS, videoProfilePatch, type CompanionVideoProvider } from '../utils/companion/videoProviders';
 import { CompanionVideoSettings } from '../components/companion/CompanionVideoSettings';
 import DecisionModelSettings from '../components/settings/DecisionModelSettings';
+import ImageGenSettings from '../components/settings/ImageGenSettings';
 import { FishVoiceTest } from '../components/companion/FishVoiceTest';
 import {
     DEFAULT_ELEVENLABS_MODEL,
@@ -2894,6 +2895,7 @@ const Settings: React.FC = () => {
               </div>
             )}
             </SettingsTabs>
+            <ImageGenSettings />
         </SettingsSection>}
 
         {/* 语音与写歌 — 非 LLM 类 API，不会跟随预设切换 */}
