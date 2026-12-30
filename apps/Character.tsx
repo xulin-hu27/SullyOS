@@ -1539,6 +1539,12 @@ ${isInitialGeneration ? `
                            </div>
 
                            <div>
+                               <label className={FIELD_LABEL_CLASS}>外貌设定（生图用）</label>
+                               <ProfileTextField label="外貌设定" expandable={!!profileCharacterId} value={formData.appearancePrompt || ''} onChange={(e) => handleChange('appearancePrompt', e.target.value)} className={`${FIELD_CLASS} h-28 resize-none vr-reader-scroll`} placeholder="例如：银色长发，浅蓝色眼睛，身高 170cm，常穿白色针织衫..." />
+                               <p className="mt-1 text-[11px] leading-relaxed text-slate-400">聊天里组装生图提示词时会自动读取这里的外貌设定；留空时会尝试从核心指令 / 世界观里提取外貌相关描述（不读取聊天记录）。</p>
+                           </div>
+
+                           <div>
                                <label className={FIELD_LABEL_CLASS}>世界观 / 设定补充 (Worldview & Lore)</label>
                                <ProfileTextField label="世界观 / 设定补充" expandable={!!profileCharacterId}
                                     value={formData.worldview || ''}
