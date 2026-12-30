@@ -36,12 +36,13 @@ import StoryReviewPanel from './StoryReviewPanel';
 
 interface Props {
     onSwitchCompanion: () => void;
+    onSwitchTheater?: () => void;
     onClose: () => void;
 }
 
 type View = 'list' | 'editor' | 'session' | 'preset' | 'masks' | 'vectors' | 'archives' | 'timeline' | 'review';
 
-const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onClose }) => {
+const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onSwitchTheater, onClose }) => {
     const { characters, userProfile, addToast, remoteVectorConfig, apiConfig, memoryPalaceConfig } = useOS();
     const [view, setView] = useState<View>('list');
     const [entries, setEntries] = useState<StoryTheaterEntry[]>([]);
@@ -325,9 +326,10 @@ const StoryTheaterContent: React.FC<Props> = ({ onSwitchCompanion, onClose }) =>
                 <StoryAppearanceButton className='ml-auto bg-white border border-slate-200' />
                 <button onClick={newStory} className='w-10 h-10 rounded-full bg-slate-900 text-white grid place-items-center'><Plus size={19} /></button>
             </div>
-            <div className='mx-5 mb-4 grid grid-cols-2 p-1 rounded-xl bg-slate-200'>
+            <div className='mx-5 mb-4 grid grid-cols-3 p-1 rounded-xl bg-slate-200'>
                 <button onClick={onSwitchCompanion} className='py-2 rounded-lg text-xs font-bold text-slate-500'>陪伴</button>
                 <button className='py-2 rounded-lg bg-white shadow-sm text-xs font-bold text-violet-700'>剧情</button>
+                <button onClick={() => onSwitchTheater?.()} className='py-2 rounded-lg text-xs font-bold text-slate-500'>小剧场</button>
             </div>
         </header>
 
