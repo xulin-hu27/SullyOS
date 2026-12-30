@@ -15,6 +15,8 @@ export interface ViewerImage {
     /** 全部打不开时给出的网页地址 */
     link?: string;
     noReferrer?: boolean;
+    /** 放大预览时显示在图片下方的描述文字 */
+    caption?: string;
 }
 
 type Shown = { src?: string; rest: readonly string[] };
@@ -199,8 +201,12 @@ export default function ImageViewer({ images, initial = 0, onClose, saveable = t
 /** 点图看大图：把 viewer 放在界面里，点击时调 show。 */
 export function useImageViewer() {
     const [open, setOpen] = useState<{ images: readonly ViewerImage[]; initial: number } | null>(null);
+    const hasCaption = !!open?.images.some(image => image.caption?.trim());
     return {
         show: (images: readonly ViewerImage[], initial = 0) => setOpen({ images, initial }),
-        viewer: open && <ImageViewer {...open} onClose={() => setOpen(null)} />,
+        viewer: open && <ImageViewer {...open} onClose={() => setOpen(null)} footer={hasCaption ? (index) => {
+            const caption = open.images[index]?.caption?.trim();
+            return caption ? <div className="image-caption-footer">{caption}</div> : null;
+        } : undefined} />,
     };
 }
