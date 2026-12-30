@@ -25,6 +25,7 @@ import { buildSARMemoryBoundaryInstruction, formatMessageWithTime, formatMessage
 import { DEFAULT_ARCHIVE_PROMPTS } from '../components/chat/ChatConstants';
 import ImpressionPanel from '../components/character/ImpressionPanel';
 import RoomPlatePanel from '../components/character/RoomPlatePanel';
+import FaceLockSection from '../components/character/FaceLockSection';
 import MemoryArchivist from '../components/character/MemoryArchivist';
 import { replaceForceArchived } from '../utils/memoryArchiveIndex';
 import MonthlyRecallSetting, { MemoryEyeHelpButton } from '../components/character/MonthlyRecallSetting';
@@ -1492,6 +1493,8 @@ ${isInitialGeneration ? `
                                    />
                                </div>
                            </div>
+
+                           <FaceLockSection char={formData} />
 
                            <div>
                                <label className={FIELD_LABEL_CLASS}>分组</label>
