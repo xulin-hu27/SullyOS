@@ -5,6 +5,8 @@ import {
     BookOpen,
     Check,
     Clock,
+    FloppyDisk,
+    PencilSimple,
     Plus,
     Sparkle,
     SpinnerGap,
@@ -23,13 +25,19 @@ import {
     countLittleTheaterWords,
     createLittleTheaterId,
     estimateLittleTheaterReadingMinutes,
+    extractLittleTheaterTitle,
     generateLittleTheaterStory,
+    loadLittleTheaterRulePresets,
     loadLittleTheaterStories,
     parseImportedWorldbookText,
+    removeLittleTheaterRulePreset,
     removeLittleTheaterStory,
+    resolveLittleTheaterWordRequirement,
+    saveLittleTheaterRulePreset,
     upsertLittleTheaterStory,
     type LittleTheaterConfig,
     type LittleTheaterImportedWorldbook,
+    type LittleTheaterRulePreset,
     type LittleTheaterStory,
     type LittleTheaterTemplate,
 } from '../../../utils/littleTheater';
@@ -68,13 +76,27 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
 
     const [generating, setGenerating] = useState(false);
     const [generationPhase, setGenerationPhase] = useState<'new' | 'continue' | 'regenerate' | null>(null);
+    const [generationHint, setGenerationHint] = useState('');
     const [error, setError] = useState('');
+
+    // 世界书 + 头部规则预设方案
+    const [rulePresets, setRulePresets] = useState<LittleTheaterRulePreset[]>(() => loadLittleTheaterRulePresets());
+    const [savingPreset, setSavingPreset] = useState(false);
+    const [presetNameDraft, setPresetNameDraft] = useState('');
+
+    // 长按菜单与标题编辑
+    const [menuStoryId, setMenuStoryId] = useState<string | null>(null);
+    const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
+    const [titleDraft, setTitleDraft] = useState('');
+    const longPressRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; triggered: boolean }>({ timer: null, triggered: false });
 
     const generationAbortRef = useRef<AbortController | null>(null);
     const importInputRef = useRef<HTMLInputElement>(null);
     const readerScrollRef = useRef<HTMLElement | null>(null);
 
     const activeStory = stories.find(story => story.id === activeStoryId) || null;
+    const menuStory = stories.find(story => story.id === menuStoryId) || null;
+    const editingTitleStory = stories.find(story => story.id === editingTitleId) || null;
     const personaOptions = useMemo(
         () => collectLittleTheaterPersonas(userProfile, characters),
         [userProfile, characters],
@@ -84,9 +106,14 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
         () => worldbooks.filter(book => !book.disable && !book.bookDisabled),
         [worldbooks],
     );
+    const instructionRequirement = useMemo(
+        () => resolveLittleTheaterWordRequirement(instruction, 'story'),
+        [instruction],
+    );
 
     useEffect(() => () => {
         generationAbortRef.current?.abort();
+        if (longPressRef.current.timer !== null) clearTimeout(longPressRef.current.timer);
     }, []);
 
     const storyCastNames = (story: LittleTheaterStory): string[] => {
@@ -107,6 +134,146 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
         }
     };
 
+    const clearLongPressTimer = () => {
+        if (longPressRef.current.timer !== null) {
+            clearTimeout(longPressRef.current.timer);
+            longPressRef.current.timer = null;
+        }
+    };
+
+    const beginLongPress = (story: LittleTheaterStory, event: React.PointerEvent) => {
+        if (generating || menuStoryId || editingTitleId) return;
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        clearLongPressTimer();
+        longPressRef.current.triggered = false;
+        longPressRef.current.timer = setTimeout(() => {
+            longPressRef.current.timer = null;
+            longPressRef.current.triggered = true;
+            setMenuStoryId(story.id);
+            setTimeout(() => { longPressRef.current.triggered = false; }, 700);
+        }, 480);
+    };
+
+    const endLongPress = () => {
+        clearLongPressTimer();
+        if (longPressRef.current.triggered) {
+            setTimeout(() => { longPressRef.current.triggered = false; }, 400);
+        }
+    };
+
+    const consumeLongPress = () => {
+        if (!longPressRef.current.triggered) return false;
+        longPressRef.current.triggered = false;
+        return true;
+    };
+
+    const openTitleEditor = (story: LittleTheaterStory) => {
+        setMenuStoryId(null);
+        setTitleDraft(story.title);
+        setEditingTitleId(story.id);
+    };
+
+    const saveTitleEdit = () => {
+        if (!editingTitleStory) {
+            setEditingTitleId(null);
+            return;
+        }
+        const title = titleDraft.trim().replace(/\s+/g, ' ').slice(0, 60);
+        if (!title) {
+            addToast('标题不能为空', 'error');
+            return;
+        }
+        try {
+            const next = upsertLittleTheaterStory({ ...editingTitleStory, title, updatedAt: Date.now() });
+            setStories(next);
+            setEditingTitleId(null);
+            addToast('标题已修改', 'success');
+        } catch (err: any) {
+            console.warn('[LittleTheater] 修改标题失败', err);
+            addToast(err?.message || '修改标题失败', 'error');
+        }
+    };
+
+    const deleteStory = (story: LittleTheaterStory) => {
+        if (!window.confirm(`删除《${story.title}》？删除后无法恢复。`)) return;
+        try {
+            setStories(removeLittleTheaterStory(story.id));
+            if (activeStoryId === story.id) setActiveStoryId(null);
+            if (menuStoryId === story.id) setMenuStoryId(null);
+            if (editingTitleId === story.id) setEditingTitleId(null);
+            addToast('已删除小剧场', 'info');
+        } catch (err: any) {
+            addToast(err?.message || '删除失败', 'error');
+        }
+    };
+
+    const defaultPresetName = (): string => {
+        const firstExisting = availableWorldbooks.find(book => selectedWorldbookIds.includes(book.id))?.title?.trim();
+        const firstImported = importedWorldbooks.find(book => selectedImportedIds.includes(book.id))?.title?.trim();
+        const total = selectedWorldbookIds.length + selectedImportedIds.length;
+        const firstTitle = firstExisting || firstImported;
+        if (firstTitle) return total > 1 ? `${firstTitle} 等${total}本` : firstTitle;
+        const rule = customRules.trim();
+        if (rule) return rule.slice(0, 12);
+        return `预设组合 ${rulePresets.length + 1}`;
+    };
+
+    const beginSavePreset = () => {
+        setSavingPreset(true);
+        setPresetNameDraft(defaultPresetName());
+    };
+
+    const saveCurrentPreset = () => {
+        if (!selectedWorldbookIds.length && !selectedImportedIds.length && !customRules.trim()) {
+            addToast('请先勾选世界书或填写头部规则后再保存', 'info');
+            return;
+        }
+        const name = presetNameDraft.trim() || defaultPresetName();
+        try {
+            const next = saveLittleTheaterRulePreset({
+                name,
+                worldbookIds: [...selectedWorldbookIds],
+                importedWorldbooks: importedWorldbooks.filter(book => selectedImportedIds.includes(book.id)),
+                customRules: customRules.trim(),
+            });
+            setRulePresets(next);
+            setSavingPreset(false);
+            setPresetNameDraft('');
+            addToast(`已保存预设方案「${name}」`, 'success');
+        } catch (err: any) {
+            console.warn('[LittleTheater] 保存预设方案失败', err);
+            addToast(err?.message || '保存预设方案失败', 'error');
+        }
+    };
+
+    const applyRulePreset = (preset: LittleTheaterRulePreset) => {
+        setSelectedWorldbookIds([...preset.worldbookIds]);
+        const imported = preset.importedWorldbooks || [];
+        if (imported.length) {
+            setImportedWorldbooks(prev => {
+                const existingIds = new Set(prev.map(book => book.id));
+                const additions = imported.filter(book => !existingIds.has(book.id));
+                return additions.length ? [...prev, ...additions] : prev;
+            });
+            setSelectedImportedIds(imported.map(book => book.id));
+        } else {
+            setSelectedImportedIds([]);
+        }
+        setCustomRules(preset.customRules || '');
+        setError('');
+        addToast(`已套用预设方案「${preset.name}」`, 'success');
+    };
+
+    const deleteRulePreset = (preset: LittleTheaterRulePreset) => {
+        if (!window.confirm(`删除预设方案「${preset.name}」？`)) return;
+        try {
+            setRulePresets(removeLittleTheaterRulePreset(preset.id));
+            addToast('已删除预设方案', 'info');
+        } catch (err: any) {
+            addToast(err?.message || '删除预设方案失败', 'error');
+        }
+    };
+
     const resetConfigState = (prefill?: LittleTheaterTemplate) => {
         setPersonaId(personaOptions[0]?.id || 'default');
         setSelectedCharIds([]);
@@ -117,6 +284,8 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
         setInstruction(prefill?.instruction || '');
         setActiveTemplateId(prefill?.id);
         setTemplateTitle(prefill?.title || '');
+        setSavingPreset(false);
+        setPresetNameDraft('');
         setError('');
     };
 
@@ -179,7 +348,7 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
             templateId: activeTemplateId,
             templateTitle: templateTitle.trim() || undefined,
         };
-        const { system, user } = buildLittleTheaterMessages({
+        const { system, user, wordRequirement } = buildLittleTheaterMessages({
             config,
             characters,
             worldbooks,
@@ -190,19 +359,23 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
         generationAbortRef.current = controller;
         setGenerating(true);
         setGenerationPhase('new');
+        setGenerationHint(`单次生成 ${wordRequirement.label} 完整故事，请稍候`);
         setError('');
         try {
-            const content = await generateLittleTheaterStory({
+            const raw = await generateLittleTheaterStory({
                 apiConfig,
                 system,
                 user,
                 signal: controller.signal,
+                maxTokens: wordRequirement.maxTokens,
             });
+            const parsed = extractLittleTheaterTitle(raw);
+            const content = parsed.content.trim() || raw;
             const now = Date.now();
             const wordCount = countLittleTheaterWords(content);
             const story: LittleTheaterStory = {
                 id: createLittleTheaterId('lt'),
-                title: buildLittleTheaterTitle(config, selectedCharacters),
+                title: parsed.title || buildLittleTheaterTitle(config, selectedCharacters),
                 createdAt: now,
                 updatedAt: now,
                 config,
@@ -232,27 +405,28 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
 
     const handleContinue = async () => {
         if (!activeStory || generating) return;
+        const selectedCharacters = characters.filter(char => activeStory.config.characterIds.includes(char.id));
+        const { system, user, wordRequirement } = buildLittleTheaterMessages({
+            config: activeStory.config,
+            characters: selectedCharacters,
+            worldbooks,
+            userProfile,
+            mode: 'continue',
+            existingStory: activeStory.content,
+        });
         const controller = new AbortController();
         generationAbortRef.current = controller;
         setGenerating(true);
         setGenerationPhase('continue');
+        setGenerationHint(wordRequirement.specified ? `紧接前文续写 ${wordRequirement.label}，请稍候` : '紧接前文继续书写完整续章，请稍候');
         setError('');
         try {
-            const selectedCharacters = characters.filter(char => activeStory.config.characterIds.includes(char.id));
-            const { system, user } = buildLittleTheaterMessages({
-                config: activeStory.config,
-                characters,
-                worldbooks,
-                userProfile,
-                mode: 'continue',
-                existingStory: activeStory.content,
-            });
             const addition = await generateLittleTheaterStory({
                 apiConfig,
                 system,
                 user,
                 signal: controller.signal,
-                maxTokens: 8000,
+                maxTokens: wordRequirement.maxTokens,
             });
             const content = `${activeStory.content.trim()}\n\n${addition.trim()}`;
             const wordCount = countLittleTheaterWords(content);
@@ -285,32 +459,40 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
         }
     };
 
-    const handleRegenerate = async () => {
-        if (!activeStory || generating) return;
+    const handleRegenerate = async (targetStory?: LittleTheaterStory) => {
+        const story = targetStory || activeStory;
+        if (!story || generating) return;
+        const fromReader = view === 'reader' && activeStory?.id === story.id;
+        const selectedCharacters = characters.filter(char => story.config.characterIds.includes(char.id));
+        const { system, user, wordRequirement } = buildLittleTheaterMessages({
+            config: story.config,
+            characters: selectedCharacters,
+            worldbooks,
+            userProfile,
+            mode: 'regenerate',
+            existingStory: story.content,
+        });
         const controller = new AbortController();
         generationAbortRef.current = controller;
         setGenerating(true);
         setGenerationPhase('regenerate');
+        setGenerationHint(`一次性重写 ${wordRequirement.label} 完整番外，请稍候`);
         setError('');
         try {
-            const selectedCharacters = characters.filter(char => activeStory.config.characterIds.includes(char.id));
-            const { system, user } = buildLittleTheaterMessages({
-                config: activeStory.config,
-                characters: selectedCharacters,
-                worldbooks,
-                userProfile,
-                mode: 'regenerate',
-                existingStory: activeStory.content,
-            });
-            const content = await generateLittleTheaterStory({
+            const raw = await generateLittleTheaterStory({
                 apiConfig,
                 system,
                 user,
                 signal: controller.signal,
+                maxTokens: wordRequirement.maxTokens,
             });
+            const parsed = extractLittleTheaterTitle(raw);
+            const content = parsed.content.trim() || raw;
+            const title = parsed.title || story.title;
             const wordCount = countLittleTheaterWords(content);
             const updated: LittleTheaterStory = {
-                ...activeStory,
+                ...story,
+                title,
                 content,
                 wordCount,
                 readingMinutes: estimateLittleTheaterReadingMinutes(wordCount),
@@ -318,16 +500,20 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
             };
             const next = upsertLittleTheaterStory(updated);
             setStories(next);
-            addToast('已重新生成完整故事', 'success');
-            const container = readerScrollRef.current;
-            if (container) container.scrollTo({ top: 0, behavior: 'smooth' });
+            addToast(parsed.title ? `已重新生成《${parsed.title}》` : '已重新生成完整故事', 'success');
+            if (fromReader) {
+                const container = readerScrollRef.current;
+                if (container) container.scrollTo({ top: 0, behavior: 'smooth' });
+            }
         } catch (err: any) {
             if (controller.signal.aborted) {
                 addToast('已取消重新生成', 'info');
                 return;
             }
             console.warn('[LittleTheater] 重新生成失败', err);
-            setError(err?.message || '重新生成失败，请稍后重试');
+            const message = err?.message || '重新生成失败，请稍后重试';
+            if (fromReader) setError(message);
+            else addToast(message, 'error');
         } finally {
             setGenerating(false);
             setGenerationPhase(null);
@@ -338,12 +524,12 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
     const renderGenerationOverlay = () => {
         if (!generating) return null;
         const copy = generationPhase === 'continue'
-            ? { title: '正在续写下一章…', hint: '紧接着前文继续写 1800~2800 字，请稍候' }
+            ? { title: '正在续写下一章…', hint: generationHint || '紧接前文继续书写完整续章，请稍候' }
             : generationPhase === 'regenerate'
-                ? { title: '正在重新生成完整故事…', hint: '一次性重写 3000~5000 字完整番外，请稍候' }
-                : { title: '正在书写完整长篇番外…', hint: '单次生成 3000~5000 字完整故事，请稍候' };
+                ? { title: '正在重新生成完整故事…', hint: generationHint || '一次性重写完整番外，请稍候' }
+                : { title: '正在书写完整长篇番外…', hint: generationHint || '单次生成完整故事，请稍候' };
         return (
-            <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-4 bg-[#efe9f7]/90 px-8 text-center backdrop-blur-sm">
+            <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-[#efe9f7]/90 px-8 text-center backdrop-blur-sm">
                 <div className="flex h-16 w-16 items-center justify-center rounded-full bg-white/80 text-violet-500 shadow-lg shadow-violet-200/50">
                     <SpinnerGap size={30} className="animate-spin" />
                 </div>
@@ -380,7 +566,7 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
                             <h1 className="truncate font-semibold text-[#6a5790]">新建故事</h1>
                         </div>
                         <span className="ml-auto rounded-full bg-white/75 px-3 py-1 text-[10px] font-bold text-violet-500 ring-1 ring-white/80">
-                            完整长篇 · 3000-5000字
+                            {instructionRequirement.specified ? `指定字数 · ${instructionRequirement.label}` : `默认 ${instructionRequirement.label}`}
                         </span>
                     </div>
                 </header>
@@ -506,6 +692,89 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
                                 />
                             </div>
 
+                            <div className="mt-3 rounded-2xl bg-violet-50/70 p-3 ring-1 ring-violet-100">
+                                <div className="flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                        <div className="text-[11px] font-bold text-violet-600">预设方案</div>
+                                        <div className="mt-0.5 text-[10px] text-slate-400">保存当前勾选的世界书与头部规则，下次新建一键套用</div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={beginSavePreset}
+                                        className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-xl bg-white px-3 text-[11px] font-bold text-violet-600 ring-1 ring-violet-200 active:scale-95"
+                                    >
+                                        <FloppyDisk size={14} /> 保存当前组合
+                                    </button>
+                                </div>
+                                {savingPreset && (
+                                    <div className="mt-2.5 flex flex-col gap-2 rounded-2xl bg-white/85 p-2.5 ring-1 ring-white/80 sm:flex-row sm:items-center">
+                                        <input
+                                            value={presetNameDraft}
+                                            onChange={event => setPresetNameDraft(event.target.value)}
+                                            maxLength={40}
+                                            placeholder="给这个组合起个名字"
+                                            className="min-h-[36px] flex-1 rounded-xl border border-white/80 bg-white px-3 text-xs text-slate-700 outline-none focus:border-violet-300"
+                                            onKeyDown={event => {
+                                                if (event.key === 'Enter') saveCurrentPreset();
+                                                if (event.key === 'Escape') { setSavingPreset(false); setPresetNameDraft(''); }
+                                            }}
+                                        />
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={saveCurrentPreset}
+                                                className="min-h-[36px] rounded-xl bg-violet-500 px-3 text-[11px] font-bold text-white active:scale-95"
+                                            >
+                                                保存
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => { setSavingPreset(false); setPresetNameDraft(''); }}
+                                                className="min-h-[36px] rounded-xl bg-slate-100 px-3 text-[11px] font-bold text-slate-500 active:scale-95"
+                                            >
+                                                取消
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                                {rulePresets.length > 0 ? (
+                                    <div className="mt-2.5 space-y-1.5">
+                                        {rulePresets.map(preset => (
+                                            <div key={preset.id} className="flex items-center gap-2 rounded-xl bg-white/80 px-2.5 py-1.5 ring-1 ring-white/80">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => applyRulePreset(preset)}
+                                                    className="min-w-0 flex-1 text-left active:opacity-70"
+                                                >
+                                                    <div className="truncate text-xs font-bold text-slate-700">{preset.name}</div>
+                                                    <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                                                        {preset.worldbookIds.length + (preset.importedWorldbooks?.length || 0)} 本世界书 · {preset.customRules.trim() ? '含头部规则' : '无头部规则'}
+                                                    </div>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    aria-label={`套用预设方案 ${preset.name}`}
+                                                    onClick={() => applyRulePreset(preset)}
+                                                    className="min-h-[28px] shrink-0 rounded-lg bg-violet-50 px-2 text-[10px] font-bold text-violet-600 active:scale-95"
+                                                >
+                                                    套用
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    aria-label={`删除预设方案 ${preset.name}`}
+                                                    onClick={() => deleteRulePreset(preset)}
+                                                    className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-slate-400 active:bg-rose-50 active:text-rose-500"
+                                                >
+                                                    <X size={14} />
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <div className="mt-2 text-[10px] text-slate-400">还没有保存的预设方案，勾选世界书并填写头部规则后点「保存当前组合」。</div>
+                                )}
+                            </div>
+
                             <div className="mt-3 text-[11px] font-bold text-slate-500">已有世界书（勾选带入）</div>
                             {availableWorldbooks.length === 0 ? (
                                 <div className="mt-2 rounded-2xl bg-white/60 px-3 py-3 text-[11px] text-slate-400">暂无已有世界书，可点右上角导入文件。</div>
@@ -598,7 +867,9 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
                                 className={`${INPUT_CLASS} mt-3 resize-y`}
                                 placeholder="描述你想要的剧情走向、名场面、氛围与结局……也可以点选上方灵感片段自动填充。"
                             />
-                            <p className="mt-1.5 text-[10px] leading-relaxed text-slate-400">生成时会直接复用「设置 → API 配置」里的主 API，单次请求一次写完完整长篇番外（目标 3000~5000 字）。</p>
+                            <p className="mt-1.5 text-[10px] leading-relaxed text-slate-400">
+                                生成时会直接复用「设置 → API 配置」里的主 API，单次请求一次写完完整长篇番外（{instructionRequirement.specified ? `优先严格遵循指令中的字数要求：${instructionRequirement.label}` : `未指定字数时默认 ${instructionRequirement.label}`}）。
+                            </p>
                         </section>
 
                         {error && (
@@ -821,7 +1092,7 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
                                 <div className={SECTION_LABEL_CLASS}>My Stories</div>
                                 <h2 className="mt-0.5 text-base font-bold text-[#5b4a7d]">我的剧场</h2>
                             </div>
-                            <span className="text-[10px] text-slate-400">共 {stories.length} 篇 · 保存在本机</span>
+                            <span className="text-[10px] text-slate-400">共 {stories.length} 篇 · 长按卡片管理</span>
                         </div>
                         {stories.length === 0 ? (
                             <div className="mt-3 rounded-3xl border border-dashed border-violet-200/80 bg-white/55 px-4 py-9 text-center">
@@ -838,11 +1109,22 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
                                     return (
                                         <div
                                             key={story.id}
-                                            className="flex items-center gap-3 rounded-3xl bg-white/75 p-3 shadow-sm ring-1 ring-white/80 transition active:scale-[0.99]"
+                                            onPointerDown={event => beginLongPress(story, event)}
+                                            onPointerUp={endLongPress}
+                                            onPointerLeave={endLongPress}
+                                            onPointerCancel={endLongPress}
+                                            onContextMenu={event => {
+                                                event.preventDefault();
+                                                if (!generating) setMenuStoryId(story.id);
+                                            }}
+                                            className="flex select-none items-center gap-3 rounded-3xl bg-white/75 p-3 shadow-sm ring-1 ring-white/80 transition active:scale-[0.99]"
                                         >
                                             <button
                                                 type="button"
-                                                onClick={() => openReader(story)}
+                                                onClick={() => {
+                                                    if (menuStoryId || editingTitleId || consumeLongPress()) return;
+                                                    openReader(story);
+                                                }}
                                                 className="flex min-w-0 flex-1 items-center gap-3 text-left"
                                             >
                                                 <div className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-[#e8dcfb] via-[#f4e6fa] to-[#fbeaf1] font-serif text-lg font-semibold text-[#6b5595]">
@@ -863,6 +1145,7 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
                                                 type="button"
                                                 aria-label={`收藏 ${story.title}`}
                                                 aria-pressed={story.favorite}
+                                                onPointerDown={event => event.stopPropagation()}
                                                 onClick={() => toggleFavorite(story)}
                                                 className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/80 text-violet-400 active:scale-90"
                                             >
@@ -871,16 +1154,8 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
                                             <button
                                                 type="button"
                                                 aria-label={`删除 ${story.title}`}
-                                                onClick={() => {
-                                                    if (!window.confirm(`删除《${story.title}》？删除后无法恢复。`)) return;
-                                                    try {
-                                                        setStories(removeLittleTheaterStory(story.id));
-                                                        if (activeStoryId === story.id) setActiveStoryId(null);
-                                                        addToast('已删除小剧场', 'info');
-                                                    } catch (err: any) {
-                                                        addToast(err?.message || '删除失败', 'error');
-                                                    }
-                                                }}
+                                                onPointerDown={event => event.stopPropagation()}
+                                                onClick={() => deleteStory(story)}
                                                 className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-slate-400 active:bg-rose-50 active:text-rose-500"
                                             >
                                                 <Trash size={16} />
@@ -893,6 +1168,101 @@ const LittleTheater: React.FC<LittleTheaterProps> = ({ onSwitchCompanion, onSwit
                     </section>
                 </div>
             </main>
+
+            {menuStory && (
+                <div
+                    className="absolute inset-0 z-30 flex items-end justify-center bg-slate-900/25 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-[2px]"
+                    onClick={() => setMenuStoryId(null)}
+                >
+                    <div
+                        className="w-full max-w-md rounded-3xl bg-white p-3 shadow-2xl ring-1 ring-white/80"
+                        onClick={event => event.stopPropagation()}
+                    >
+                        <div className="px-3 pb-2 pt-1">
+                            <div className="truncate font-serif text-sm font-semibold text-[#564577]">{menuStory.title}</div>
+                            <div className="mt-0.5 text-[10px] text-slate-400">长按菜单</div>
+                        </div>
+                        <div className="divide-y divide-slate-100">
+                            <button
+                                type="button"
+                                onClick={() => openTitleEditor(menuStory)}
+                                className="flex min-h-[48px] w-full items-center gap-3 px-3 text-left text-sm font-bold text-slate-700 active:bg-slate-50"
+                            >
+                                <PencilSimple size={18} className="text-violet-400" /> 修改标题
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setMenuStoryId(null);
+                                    void handleRegenerate(menuStory);
+                                }}
+                                className="flex min-h-[48px] w-full items-center gap-3 px-3 text-left text-sm font-bold text-slate-700 active:bg-slate-50"
+                            >
+                                <ArrowsClockwise size={18} className="text-violet-400" /> 重新生成
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => deleteStory(menuStory)}
+                                className="flex min-h-[48px] w-full items-center gap-3 px-3 text-left text-sm font-bold text-rose-500 active:bg-rose-50"
+                            >
+                                <Trash size={18} /> 删除
+                            </button>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setMenuStoryId(null)}
+                            className="mt-2 min-h-[44px] w-full rounded-2xl bg-slate-100 text-xs font-bold text-slate-500 active:scale-[0.99]"
+                        >
+                            取消
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {editingTitleStory && (
+                <div
+                    className="absolute inset-0 z-40 flex items-center justify-center bg-slate-900/25 px-5 backdrop-blur-[2px]"
+                    onClick={() => setEditingTitleId(null)}
+                >
+                    <div
+                        className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl ring-1 ring-white/80"
+                        onClick={event => event.stopPropagation()}
+                    >
+                        <div className="text-[10px] font-bold uppercase tracking-[.22em] text-violet-400">Title</div>
+                        <h3 className="mt-0.5 font-serif text-base font-semibold text-[#5b4a7d]">修改标题</h3>
+                        <input
+                            autoFocus
+                            value={titleDraft}
+                            onChange={event => setTitleDraft(event.target.value)}
+                            maxLength={60}
+                            placeholder="输入新的故事标题"
+                            className={`${INPUT_CLASS} mt-3`}
+                            onKeyDown={event => {
+                                if (event.key === 'Enter') saveTitleEdit();
+                                if (event.key === 'Escape') setEditingTitleId(null);
+                            }}
+                        />
+                        <div className="mt-4 grid grid-cols-2 gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setEditingTitleId(null)}
+                                className="min-h-[44px] rounded-2xl bg-slate-100 text-xs font-bold text-slate-500 active:scale-95"
+                            >
+                                取消
+                            </button>
+                            <button
+                                type="button"
+                                onClick={saveTitleEdit}
+                                className="min-h-[44px] rounded-2xl bg-gradient-to-r from-[#8b73c7] to-[#b08ad9] text-xs font-bold text-white shadow-md shadow-violet-300/35 active:scale-95"
+                            >
+                                保存
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {renderGenerationOverlay()}
         </div>
     );
 };
