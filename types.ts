@@ -3493,6 +3493,8 @@ export interface CharacterProfile {
   /** Only the chat title uses the remark; the canonical name stays unchanged. */
   chatShowRemark?: boolean;
   systemPrompt: string;
+  /** 外貌设定（聊天生图会自动读取这里的外貌描述；留空时尝试从核心指令/世界观提取） */
+  appearancePrompt?: string;
   worldview?: string;
   /** 角色分组：指向 CharacterGroup.id；空或指向已删分组 = 未分组。仅本地组织用，不随角色卡导出 */
   groupId?: string;
