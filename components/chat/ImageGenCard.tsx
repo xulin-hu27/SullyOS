@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { Message } from '../../types';
+import type { CharacterProfile, Message } from '../../types';
 import { DB } from '../../utils/db';
 import { migrateDataUrlToRef } from '../../utils/blobRef';
 import { getLocalDateKey } from '../../utils/localDate';
@@ -23,19 +23,12 @@ const ImageGenCard: React.FC<{
     const [generatedImage, setGeneratedImage] = useState(initialImage);
     const [generating, setGenerating] = useState(false);
     const [error, setError] = useState('');
-    const [notice, setNotice] = useState(() => {
-        if (!initialImage) return '';
-        return meta.imageGenGallerySaved === false ? '图片已生成，但保存到相册失败' : '已保存到相册';
-    });
     const inFlightRef = useRef(false);
 
     useEffect(() => {
         const image = typeof m.metadata?.imageGenImage === 'string' ? m.metadata.imageGenImage : '';
-        if (image) {
-            setGeneratedImage(image);
-            setNotice(m.metadata?.imageGenGallerySaved === false ? '图片已生成，但保存到相册失败' : '已保存到相册');
-        }
-    }, [m.metadata?.imageGenImage, m.metadata?.imageGenGallerySaved]);
+        if (image) setGeneratedImage(image);
+    }, [m.metadata?.imageGenImage]);
 
     // 消息列表有时还拿着生成前的旧 metadata（例如卡片卸载重挂），这里按 id 回查一次数据库保持状态一致。
     useEffect(() => {
@@ -45,9 +38,7 @@ const ImageGenCard: React.FC<{
             .then((row) => {
                 if (cancelled || !row) return;
                 const image = typeof row.metadata?.imageGenImage === 'string' ? row.metadata.imageGenImage : '';
-                if (!image) return;
-                setGeneratedImage(image);
-                setNotice(row.metadata?.imageGenGallerySaved === false ? '图片已生成，但保存到相册失败' : '已保存到相册');
+                if (image) setGeneratedImage(image);
             })
             .catch(() => {});
         return () => { cancelled = true; };
@@ -70,13 +61,30 @@ const ImageGenCard: React.FC<{
         setGenerating(true);
         setError('');
         try {
+            let referenceImage: string | undefined;
+            let faceLocked = false;
+            let owner: CharacterProfile | undefined;
+            try {
+                owner = m.charId ? await DB.getCharacter(m.charId) : undefined;
+            } catch (readErr) {
+                console.warn('[ImageGen] 读取人物锁脸设置失败，本次跳过锁脸', readErr);
+            }
+            if (owner?.faceLockEnabled) {
+                const ref = String(owner.faceLockImage || '').trim();
+                if (!ref) {
+                    throw new Error('已开启人物锁脸，但还没有设置参考图。请先到「神经链接」角色编辑页上传或选择一张参考图。');
+                }
+                referenceImage = ref;
+                faceLocked = true;
+            }
             const source = await generateImageFromPreset(preset, prompt, {
+                referenceImage,
                 meta: {
                     appId: 'chat',
                     appName: '消息',
                     charId: m.charId,
                     ...(charName ? { charName } : {}),
-                    purpose: '聊天生图',
+                    purpose: faceLocked ? '聊天生图（人物锁脸）' : '聊天生图',
                 },
             });
             const stored = source.startsWith('data:') ? await migrateDataUrlToRef(source) : source;
@@ -104,9 +112,9 @@ const ImageGenCard: React.FC<{
                 imageGenPresetName: preset.name,
                 imageGenGeneratedAt: generatedAt,
                 imageGenGallerySaved: gallerySaved,
+                imageGenFaceLock: faceLocked,
             }));
             setGeneratedImage(stored);
-            setNotice(gallerySaved ? '已保存到相册' : '图片已生成，但保存到相册失败');
         } catch (err: any) {
             const reason = err?.message || '请检查生图服务设置';
             console.warn('[ImageGen] 手动生图失败', {
@@ -124,21 +132,14 @@ const ImageGenCard: React.FC<{
 
     if (generatedImage) {
         return commonLayout(
-            <div className="flex flex-col items-start gap-1.5">
-                <ChatImage
-                    value={generatedImage}
-                    messageId={m.id}
-                    selectionMode={selectionMode}
-                    inMessage={false}
-                    className="max-w-[220px] max-h-[320px] rounded-2xl"
-                />
-                {prompt && (
-                    <div className="max-w-[220px] rounded-xl bg-white/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-500 whitespace-pre-wrap break-words">
-                        {prompt}
-                    </div>
-                )}
-                {notice && <div className="text-[10px] text-slate-400">{notice}</div>}
-            </div>
+            <ChatImage
+                value={generatedImage}
+                messageId={m.id}
+                selectionMode={selectionMode}
+                inMessage={false}
+                viewerCaption={prompt}
+                className="max-w-[220px] max-h-[320px] rounded-2xl"
+            />
         );
     }
 

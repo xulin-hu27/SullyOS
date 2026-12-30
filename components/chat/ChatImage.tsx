@@ -15,17 +15,22 @@ export function ChatImageGroup({ messages, children }: { messages: Message[]; ch
     return <GroupContext.Provider value={read}>{children}</GroupContext.Provider>;
 }
 
-const viewerImage = (value: string): ViewerImage => ({ sources: [value], name: '聊天图片' });
+const viewerImage = (value: string, caption?: string): ViewerImage => ({
+    sources: [value],
+    name: '聊天图片',
+    ...(caption ? { caption } : {}),
+});
 
-export default function ChatImage({ value, messageId, selectionMode, eager, onLoad, inMessage = true, className = 'max-w-[200px] max-h-[300px] rounded-2xl' }: {
-    value: string; messageId?: number; selectionMode: boolean; eager?: boolean; onLoad?: () => void; inMessage?: boolean; className?: string;
+export default function ChatImage({ value, messageId, selectionMode, eager, onLoad, inMessage = true, className = 'max-w-[200px] max-h-[300px] rounded-2xl', viewerCaption }: {
+    value: string; messageId?: number; selectionMode: boolean; eager?: boolean; onLoad?: () => void; inMessage?: boolean; className?: string; viewerCaption?: string;
 }) {
     const group = useContext(GroupContext);
     const { show, viewer } = useImageViewer();
     const open = () => {
         const list = messageId === undefined ? [] : group?.() ?? [];
         const at = list.findIndex(item => item.id === messageId);
-        if (at < 0) show([viewerImage(value)]); else show(list.map(item => viewerImage(item.content)), at);
+        if (at < 0) show([viewerImage(value, viewerCaption)]);
+        else show(list.map(item => viewerImage(item.content, item.id === messageId ? viewerCaption : undefined)), at);
     };
     return <><button className="chat-image-thumbnail" type="button" aria-label="查看大图" onClick={e => { if (selectionMode) return; e.stopPropagation(); open(); }}>
         {inMessage
