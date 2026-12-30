@@ -5,9 +5,23 @@
 import { fetchLlm } from './anthropicApi';
 import { extractModelIds } from './modelList';
 import { IMAGE_GEN_STORAGE_KEY } from './imageGenPrompt';
+import { getBlobForRef, isBlobRef } from './blobRef';
 
 export { IMAGE_GEN_STORAGE_KEY };
 export const IMAGE_GEN_CHANGE_EVENT = 'sully-image-gen-presets-changed';
+export const IMAGE_GEN_GLOBAL_PROMPT_STORAGE_KEY = 'os_image_gen_global_prompt';
+export const IMAGE_GEN_GLOBAL_PROMPT_CHANGE_EVENT = 'sully-image-gen-global-prompt-changed';
+
+/** 每次生图自动拼接的通用提示词。 */
+export interface ImageGenGlobalPrompt {
+  positive: string;
+  negative: string;
+}
+
+export const EMPTY_IMAGE_GEN_GLOBAL_PROMPT: ImageGenGlobalPrompt = {
+  positive: '',
+  negative: '',
+};
 
 export type ImageGenAspectRatio = '1:1' | '3:4' | '4:3' | '16:9' | '9:16';
 
@@ -204,6 +218,77 @@ export function saveImageGenStore(store: ImageGenStore): ImageGenStore {
   return normalized;
 }
 
+export function normalizeImageGenGlobalPrompt(input: unknown): ImageGenGlobalPrompt {
+  if (!input || typeof input !== 'object') return { ...EMPTY_IMAGE_GEN_GLOBAL_PROMPT };
+  const item = input as Record<string, unknown>;
+  return {
+    positive: typeof item.positive === 'string' ? item.positive.trim() : '',
+    negative: typeof item.negative === 'string' ? item.negative.trim() : '',
+  };
+}
+
+export function loadImageGenGlobalPrompt(): ImageGenGlobalPrompt {
+  const storage = storageOf();
+  if (!storage) return { ...EMPTY_IMAGE_GEN_GLOBAL_PROMPT };
+  try {
+    const raw = storage.getItem(IMAGE_GEN_GLOBAL_PROMPT_STORAGE_KEY);
+    if (!raw) return { ...EMPTY_IMAGE_GEN_GLOBAL_PROMPT };
+    return normalizeImageGenGlobalPrompt(JSON.parse(raw));
+  } catch (err) {
+    console.warn('[ImageGen] 通用提示词读取失败，按空配置处理', err);
+    return { ...EMPTY_IMAGE_GEN_GLOBAL_PROMPT };
+  }
+}
+
+export function saveImageGenGlobalPrompt(input: Partial<ImageGenGlobalPrompt> | null | undefined): ImageGenGlobalPrompt {
+  const normalized = normalizeImageGenGlobalPrompt(input);
+  const storage = storageOf();
+  if (!storage) throw new Error('当前环境无法写入本地存储');
+  try {
+    storage.setItem(IMAGE_GEN_GLOBAL_PROMPT_STORAGE_KEY, JSON.stringify(normalized));
+  } catch (err) {
+    console.warn('[ImageGen] 保存通用提示词失败', err);
+    throw new Error('保存失败：本地存储空间不足或被禁用');
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(IMAGE_GEN_GLOBAL_PROMPT_CHANGE_EVENT));
+    }
+  } catch { /* 无 window 环境不需要通知 */ }
+  return normalized;
+}
+
+/** 把通用正面/负面提示词与本次画面描述组合；正面接在描述后，负面交给接口的 negative_prompt 字段。 */
+export function composeImageGenPrompt(
+  prompt: string,
+  globalPrompt: ImageGenGlobalPrompt = loadImageGenGlobalPrompt(),
+): { prompt: string; negativePrompt: string } {
+  const base = String(prompt || '').trim();
+  const positive = String(globalPrompt?.positive || '').trim();
+  const negativePrompt = String(globalPrompt?.negative || '').trim();
+  return {
+    prompt: positive ? `${base}, ${positive}` : base,
+    negativePrompt,
+  };
+}
+
+/** 把锁脸参考图（blobref 令牌 / data URL / 网址）解析成接口可提交的 data URL。 */
+export async function resolveImageGenReferenceDataUrl(reference: string | undefined | null): Promise<string> {
+  const raw = String(reference || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('data:image/')) return raw;
+  if (isBlobRef(raw)) {
+    const blob = await getBlobForRef(raw);
+    if (!blob) throw new Error('人物锁脸参考图已丢失，请重新上传或选择');
+    return await blobToDataUrl(blob);
+  }
+  if (/^(?:https?:)?\//i.test(raw)) {
+    const local = await fetchRemoteImageAsDataUrl(raw, 45000);
+    return local || raw;
+  }
+  return raw;
+}
+
 /** 当前默认且填写可用的生图预设；没有则返回 null。 */
 export function getDefaultImageGenPreset(): ImageGenPreset | null {
   const store = loadImageGenStore();
@@ -366,23 +451,33 @@ export interface ImageGenCallOptions {
   signal?: AbortSignal;
   meta?: { appId?: string; appName?: string; charId?: string; charName?: string; purpose?: string };
   timeoutMs?: number;
+  /** 人物锁脸参考图：blobref 令牌 / data URL / 图片地址；由调用方按角色设置传入 */
+  referenceImage?: string;
 }
 
 async function requestImageOnce(
   preset: ImageGenPreset,
   prompt: string,
+  negativePrompt: string,
+  referenceImage: string,
   responseFormat: 'b64_json' | undefined,
   options: ImageGenCallOptions,
 ): Promise<ImageWireResult> {
   const endpoint = resolveImageGenEndpoint(preset.baseUrl);
   if (!endpoint) throw new Error('生图预设未填写 Base URL');
-  const body: Record<string, unknown> = {
-    model: preset.model.trim(),
-    prompt,
-    n: 1,
-    size: resolveImageSize(preset),
+  const buildBody = (includeNegative: boolean): Record<string, unknown> => {
+    const body: Record<string, unknown> = {
+      model: preset.model.trim(),
+      prompt,
+      n: 1,
+      size: resolveImageSize(preset),
+    };
+    if (responseFormat) body.response_format = responseFormat;
+    if (includeNegative && negativePrompt) body.negative_prompt = negativePrompt;
+    if (referenceImage) body.image = referenceImage;
+    return body;
   };
-  if (responseFormat) body.response_format = responseFormat;
+  let body = buildBody(true);
 
   const timeoutMs = options.timeoutMs ?? 180000;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -396,32 +491,54 @@ async function requestImageOnce(
   let status: number | undefined;
   let reported: Error | null = null;
   try {
-    const response = await fetchLlm(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${preset.apiKey.trim() || 'sk-none'}`,
-      },
-      body: JSON.stringify(body),
-      signal: controller?.signal,
-      __sullyMeta: { appId: 'chat', appName: '消息', purpose: '生图', ...(options.meta || {}) },
-    } as RequestInit);
-    status = response.status;
-    const text = await response.text();
-    const json = tryJson(text);
-    if (!response.ok) {
-      const detail = extractErrorMessage(json, text, response.status);
-      console.warn('[ImageGen] 生图接口返回错误', { host: safeHost(endpoint), model: preset.model, status: response.status, detail });
-      reported = new Error(detail);
-      throw reported;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetchLlm(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${preset.apiKey.trim() || 'sk-none'}`,
+        },
+        body: JSON.stringify(body),
+        signal: controller?.signal,
+        __sullyMeta: { appId: 'chat', appName: '消息', purpose: '生图', ...(options.meta || {}) },
+      } as RequestInit);
+      status = response.status;
+      const text = await response.text();
+      const json = tryJson(text);
+      if (!response.ok) {
+        const detail = extractErrorMessage(json, text, response.status);
+        // 一些 OpenAI 官方/严格接口不认识 negative_prompt，去掉后再试一次；仍失败才报错
+        if (
+          attempt === 0
+          && negativePrompt
+          && body.negative_prompt
+          && response.status === 400
+          && /negative[_ -]?prompt|unrecognized|unknown|unsupported|not support|extra input|additional propert/i.test(detail)
+        ) {
+          console.warn('[ImageGen] 接口不接受 negative_prompt，去掉后重试', {
+            host: safeHost(endpoint), model: preset.model, detail,
+          });
+          body = buildBody(false);
+          continue;
+        }
+        const finalDetail = referenceImage && [400, 404, 415, 422].includes(response.status)
+          ? `当前生图接口不支持人物锁脸参考图或拒绝了参考图请求：${detail}`
+          : detail;
+        console.warn('[ImageGen] 生图接口返回错误', {
+          host: safeHost(endpoint), model: preset.model, status: response.status, detail: finalDetail,
+        });
+        reported = new Error(finalDetail);
+        throw reported;
+      }
+      const picked = pickImageResult(json);
+      if (!picked) {
+        console.warn('[ImageGen] 生图接口响应里没有图片数据', { host: safeHost(endpoint), model: preset.model });
+        reported = new Error('接口已响应，但没有返回图片数据');
+        throw reported;
+      }
+      return picked;
     }
-    const picked = pickImageResult(json);
-    if (!picked) {
-      console.warn('[ImageGen] 生图接口响应里没有图片数据', { host: safeHost(endpoint), model: preset.model });
-      reported = new Error('接口已响应，但没有返回图片数据');
-      throw reported;
-    }
-    return picked;
+    throw reported || new Error('接口没有返回图片数据');
   } catch (err: any) {
     if (reported) throw reported;
     const reason = timedOut ? `请求超时（${Math.round(timeoutMs / 1000)} 秒）`
@@ -455,7 +572,9 @@ export async function generateImageFromPreset(
   if (invalid) throw new Error(invalid);
 
   const started = Date.now();
-  const first = await requestImageOnce(preset, cleanPrompt, undefined, options);
+  const { prompt: finalPrompt, negativePrompt } = composeImageGenPrompt(cleanPrompt);
+  const referenceImage = await resolveImageGenReferenceDataUrl(options.referenceImage);
+  const first = await requestImageOnce(preset, finalPrompt, negativePrompt, referenceImage, undefined, options);
   if (first.b64) {
     const source = base64ToDataUrl(first.b64);
     console.info('[ImageGen] 生图完成', { model: preset.model, size: resolveImageSize(preset), ms: Date.now() - started });
@@ -471,7 +590,7 @@ export async function generateImageFromPreset(
     // 远程地址下载常被 CORS 拦住：请求接口直接返回 b64_json（dall-e / 部分中转站支持）
     console.warn('[ImageGen] 图片外链无法下载，改用 b64_json 重试', { host: safeHost(preset.baseUrl) });
     try {
-      const second = await requestImageOnce(preset, cleanPrompt, 'b64_json', options);
+      const second = await requestImageOnce(preset, finalPrompt, negativePrompt, referenceImage, 'b64_json', options);
       if (second.b64) return base64ToDataUrl(second.b64);
       if (second.url) {
         if (second.url.startsWith('data:image/')) return second.url;
