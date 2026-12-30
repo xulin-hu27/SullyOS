@@ -3318,6 +3318,10 @@ export interface CharacterProfile {
   /** 应用内锁：允许这个角色上锁 / 允许主动上锁（docs/app-lock.md）。分享角色时不带。 */
   appLockEnabled?: boolean;
   appLockProactive?: boolean;
+  /** 人物锁脸：聊天生图时自动附带参考图，保持角色面部特征一致。 */
+  faceLockEnabled?: boolean;
+  /** 人物锁脸参考图（blobref 令牌 / data URL / 图片地址）。 */
+  faceLockImage?: string;
   id: string;
   name: string;
   avatar: string;
