@@ -56,6 +56,7 @@ import { AMSG_GLOBAL_CONFIG_EVENT, isAmsg2GloballyEnabled } from '../utils/amsgG
 import { armDateLeaveReminder, startLocalDateLeaveTimer } from '../utils/dateLeaveReminder';
 import { syncCloudAwayTaskFromRecent } from '../utils/awayMessage';
 import StoryTheater from '../components/date/story/StoryTheater';
+import LittleTheater from '../components/date/story/LittleTheater';
 import { dateLaunch } from '../utils/dateLaunch';
 import { getLocalDateKey } from '../utils/localDate';
 import { materializeVisionDescriptions } from '../utils/visionApi';
@@ -106,7 +107,7 @@ const DateApp: React.FC = () => {
     // 用本地 state（而非 context）承载：DateApp 切走即卸载，标记随之消失，不会泄漏到
     // 之后从桌面直接打开的见面会话里。
     const [cameFromChat, setCameFromChat] = useState(resumed?.cameFromChat ?? false);
-    const [meetSurface, setMeetSurface] = useState<'companion' | 'story'>(() => dateLaunch.peek()?.surface ?? 'companion');
+    const [meetSurface, setMeetSurface] = useState<'companion' | 'story' | 'theater'>(() => dateLaunch.peek()?.surface ?? 'companion');
 
     // 记忆宫殿（与聊天侧共用同一套上下文：同 charId、同高水位线）
     // 见面流也需要在 AI 回复后跑一次缓冲区检查 + 自动归档，否则只有"读"没有"写"。
@@ -1115,7 +1116,11 @@ const DateApp: React.FC = () => {
     if (blockedDateLock) return <AppLockScreen lock={blockedDateLock} onBack={() => setBlockedDateCharId(null)} />;
 
     if (meetSurface === 'story' && mode === 'select' && !cameFromChat) {
-        return <StoryTheater onSwitchCompanion={() => setMeetSurface('companion')} onClose={closeApp} />;
+        return <StoryTheater onSwitchCompanion={() => setMeetSurface('companion')} onSwitchTheater={() => setMeetSurface('theater')} onClose={closeApp} />;
+    }
+
+    if (meetSurface === 'theater' && mode === 'select' && !cameFromChat) {
+        return <LittleTheater onSwitchCompanion={() => setMeetSurface('companion')} onSwitchStory={() => setMeetSurface('story')} onClose={closeApp} />;
     }
 
     if (mode === 'select' || !char) {
@@ -1165,9 +1170,10 @@ const DateApp: React.FC = () => {
                             </div>
                         </div>
                     </div>
-                    <div className='mx-auto mt-4 mb-3 grid w-[min(18rem,calc(100%-2.5rem))] grid-cols-2 rounded-xl bg-white/45 p-1 shadow-sm'>
+                    <div className='mx-auto mt-4 mb-3 grid w-[min(24rem,calc(100%-2.5rem))] grid-cols-3 rounded-xl bg-white/45 p-1 shadow-sm'>
                         <button className='rounded-lg bg-white py-2 text-xs font-bold text-[#715d99] shadow-sm'>陪伴</button>
                         <button onClick={() => setMeetSurface('story')} className='rounded-lg py-2 text-xs font-bold text-[#8f7bb5]'>剧情</button>
+                        <button onClick={() => setMeetSurface('theater')} className='rounded-lg py-2 text-xs font-bold text-[#8f7bb5]'>小剧场</button>
                     </div>
                     {/* 分组筛选（没建分组时不渲染）。切组后回到第一页 */}
                     <CharacterGroupFilterBar characters={characters} groups={characterGroups}
