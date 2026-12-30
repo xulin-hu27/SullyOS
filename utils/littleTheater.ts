@@ -4,6 +4,7 @@ import { withReasoningEffort } from './reasoningEffort';
 import { parseStandardWorldbook } from './worldbook';
 
 export const LITTLE_THEATER_STORAGE_KEY = 'os_little_theater_stories';
+export const LITTLE_THEATER_RULE_PRESET_STORAGE_KEY = 'os_little_theater_rule_presets';
 export const LITTLE_THEATER_READING_SPEED = 400;
 
 export interface LittleTheaterImportedWorldbook {
@@ -44,6 +45,31 @@ export interface LittleTheaterTemplate {
     excerpt: string;
     gradient: string;
     instruction: string;
+}
+
+export interface LittleTheaterRulePreset {
+    id: string;
+    name: string;
+    worldbookIds: string[];
+    importedWorldbooks?: LittleTheaterImportedWorldbook[];
+    customRules: string;
+    createdAt: number;
+    updatedAt: number;
+}
+
+export interface LittleTheaterWordRequirement {
+    specified: boolean;
+    min: number;
+    max: number;
+    target?: number;
+    label: string;
+    prompt: string;
+    maxTokens: number;
+}
+
+export interface LittleTheaterParsedOutput {
+    title: string;
+    content: string;
 }
 
 export const LITTLE_THEATER_TEMPLATES: LittleTheaterTemplate[] = [
@@ -128,6 +154,267 @@ export function countLittleTheaterWords(text: string): number {
 export function estimateLittleTheaterReadingMinutes(wordCount: number): number {
     if (!Number.isFinite(wordCount) || wordCount <= 0) return 0;
     return Math.max(1, Math.ceil(wordCount / LITTLE_THEATER_READING_SPEED));
+}
+
+const LITTLE_THEATER_CN_DIGITS: Record<string, number> = {
+    零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+};
+
+function parseChineseNumber(raw: string): number | null {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
+    if (!/^[零〇一二两三四五六七八九十百千万]+$/.test(text)) return null;
+    let total = 0;
+    let section = 0;
+    let number = 0;
+    let lastUnit = 0;
+    let sawZero = false;
+    for (const ch of text) {
+        const digit = LITTLE_THEATER_CN_DIGITS[ch];
+        if (digit !== undefined) {
+            if (digit === 0) sawZero = true;
+            number = digit;
+            continue;
+        }
+        const unit = ch === '十' ? 10 : ch === '百' ? 100 : ch === '千' ? 1000 : ch === '万' ? 10000 : 0;
+        if (!unit) continue;
+        if (unit === 10000) {
+            section = (section + number) || 1;
+            total += section * 10000;
+            section = 0;
+            number = 0;
+            lastUnit = 10000;
+            sawZero = false;
+        } else {
+            section += (number || 1) * unit;
+            number = 0;
+            lastUnit = unit;
+            sawZero = false;
+        }
+    }
+    if (number > 0) {
+        if (!sawZero && lastUnit >= 100 && total + section >= lastUnit) {
+            total += section + number * (lastUnit / 10);
+        } else {
+            total += section + number;
+        }
+    } else {
+        total += section;
+    }
+    return total > 0 ? Math.round(total) : null;
+}
+
+function parseWordCountValue(token: string, multiplier?: string): number | null {
+    const base = parseChineseNumber(token);
+    if (base == null) return null;
+    const unit = String(multiplier || '').toLowerCase();
+    let value = base;
+    if (unit === '万' || unit === 'w') value *= 10000;
+    else if (unit === '千' || unit === 'k') value *= 1000;
+    value = Math.round(value);
+    if (!Number.isFinite(value) || value <= 0 || value > 500000) return null;
+    return value;
+}
+
+function maxTokensForWordCount(maxWords: number): number {
+    return Math.max(4096, Math.min(64000, Math.round(maxWords * 2.4)));
+}
+
+/**
+ * 动态字数要求：
+ * - 指令中明确写了字数/区间/以上/以内时，优先严格遵循用户要求；
+ * - 未指定时，整篇故事默认 3000-5000 字，续写默认 1800-2800 字。
+ */
+export function resolveLittleTheaterWordRequirement(
+    instruction: string,
+    mode: 'story' | 'continue' = 'story',
+): LittleTheaterWordRequirement {
+    const text = String(instruction || '');
+    const scope = mode === 'continue' ? '本次续写' : '整篇故事';
+    const defaultRequirement: LittleTheaterWordRequirement = mode === 'continue'
+        ? {
+            specified: false,
+            min: 1800,
+            max: 2800,
+            label: '1800-2800 字',
+            prompt: '本次续写目标 1800~2800 个汉字，请充分展开场景、对话、动作、心理与感官细节，避免流水账和总结式提纲。',
+            maxTokens: 8000,
+        }
+        : {
+            specified: false,
+            min: 3000,
+            max: 5000,
+            label: '3000-5000 字',
+            prompt: '整篇故事默认目标字数为 3000~5000 个汉字，请充分展开场景、对话、动作、心理与感官细节，避免流水账和总结式提纲。',
+            maxTokens: 12000,
+        };
+
+    const numberPattern = '(\\d+(?:\\.\\d+)?|[零〇一二两三四五六七八九十百千万]+)';
+    const multiplierPattern = '\\s*(万|w|W|千|k|K)?';
+    const rangePattern = new RegExp(`${numberPattern}${multiplierPattern}\\s*字?\\s*(?:到|至|-|~|～|—|–)\\s*${numberPattern}${multiplierPattern}\\s*(?:字|(?=$|[，。；;、\\s]))`);
+    const rangeMatch = rangePattern.exec(text);
+    if (rangeMatch) {
+        const first = parseWordCountValue(rangeMatch[1], rangeMatch[2]);
+        const second = parseWordCountValue(rangeMatch[3], rangeMatch[4]);
+        if (first && second) {
+            const min = Math.min(first, second);
+            const max = Math.max(first, second);
+            return {
+                specified: true,
+                min,
+                max,
+                label: `${min}-${max} 字`,
+                prompt: `用户在小剧场指令中已明确指定字数：${min}~${max} 字。必须严格按用户指定字数完成${scope}，控制在 ${min}~${max} 字之间，不要套用默认字数。`,
+                maxTokens: maxTokensForWordCount(max),
+            };
+        }
+    }
+
+    const unitPattern = new RegExp(`${numberPattern}${multiplierPattern}\\s*字\\s*(左右|上下|以内|以上|内|整|的)?`, 'g');
+    const labelPattern = new RegExp(`字数\\s*(?:[:：]|要求|目标|控制在|约|大约|在)?\\s*${numberPattern}${multiplierPattern}\\s*(?:字)?\\s*(左右|上下|以内|以上|内|整)?`, 'g');
+    const matches: Array<{ value: number; index: number; end: number; qualifier: string; header: string }> = [];
+    for (const re of [unitPattern, labelPattern]) {
+        re.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(text)) !== null) {
+            const value = parseWordCountValue(match[1], match[2]);
+            if (value) {
+                matches.push({
+                    value,
+                    index: match.index,
+                    end: match.index + match[0].length,
+                    qualifier: (match[3] || '').trim(),
+                    header: match[0],
+                });
+            }
+        }
+    }
+    matches.sort((a, b) => a.index - b.index);
+    const picked = matches[0];
+    if (!picked) return defaultRequirement;
+
+    const target = picked.value;
+    const before = text.slice(Math.max(0, picked.index - 12), picked.index);
+    const after = text.slice(picked.end, picked.end + 8);
+    const qualifier = picked.qualifier || after.slice(0, 4);
+    const isMin = /(?:不少于|至少|不低于|起码|最少)/.test(before) || /以上/.test(qualifier);
+    const isMax = /(?:不超过|不多于|最多|至多|别超过|不要超过)/.test(before) || /以内|以下/.test(qualifier);
+    if (isMax && !isMin) {
+        const min = Math.max(100, Math.round(target * 0.75));
+        const max = target;
+        return {
+            specified: true,
+            min,
+            max,
+            target,
+            label: `不超过 ${target} 字`,
+            prompt: `用户在小剧场指令中明确要求不超过 ${target} 字，请将${scope}控制在 ${min}~${max} 字之间，不要超出 ${target} 字。`,
+            maxTokens: maxTokensForWordCount(max),
+        };
+    }
+    if (isMin) {
+        const min = target;
+        const max = Math.round(target * 1.25);
+        return {
+            specified: true,
+            min,
+            max,
+            target,
+            label: `不少于 ${target} 字`,
+            prompt: `用户在小剧场指令中明确要求不少于 ${target} 字，请将${scope}写到 ${min}~${max} 字之间，不得少于 ${target} 字。`,
+            maxTokens: maxTokensForWordCount(max),
+        };
+    }
+    const approximate = /左右|上下|大约|大概|约|近/.test(`${before}${picked.header}${qualifier}`);
+    const min = Math.max(100, Math.round(target * 0.9));
+    const max = Math.round(target * 1.1);
+    return {
+        specified: true,
+        min,
+        max,
+        target,
+        label: approximate ? `约 ${target} 字` : `${target} 字`,
+        prompt: `用户在小剧场指令中已明确指定字数：约 ${target} 字（请控制在 ${min}~${max} 字之间）。必须优先严格遵循用户指定字数完成${scope}，不要套用默认字数。`,
+        maxTokens: maxTokensForWordCount(max),
+    };
+}
+
+const LITTLE_THEATER_TITLE_LABEL_PATTERN = '(?:(?:小剧场)?(?:故事)?(?:标题|题目|篇名|名称)|小剧场指令|指令|要求|番外)';
+
+function cleanLittleTheaterTitle(raw: string): string {
+    let title = String(raw || '').trim();
+    if (!title) return '';
+    title = title.replace(/[$＄￥¥]/g, '').trim();
+    title = title.replace(/^#{1,6}\s*/, '').replace(/^[>*\-•]\s+/, '');
+    title = title.replace(/\*\*|\*|__|~~|`/g, '');
+    title = title.replace(/^(?:好的|以下是|这是)[，,：:\s]+/, '');
+    title = title.replace(/^[【\[]\s*(?:小剧场|番外|故事|标题|题目|篇名|名称)\s*[】\]]\s*[:：]?\s*/, '');
+    for (let i = 0; i < 3; i++) {
+        const next = title.replace(new RegExp(`^${LITTLE_THEATER_TITLE_LABEL_PATTERN}\\s*[:：]\\s*`), '');
+        if (next === title) break;
+        title = next.trim();
+    }
+    for (let i = 0; i < 3; i++) {
+        const next = title
+            .replace(/^[《「『“"'【\[]+/, '')
+            .replace(/[》」』”"'】\]]+(?=\s*$)/, '')
+            .trim();
+        if (next === title) break;
+        title = next;
+    }
+    title = title
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .replace(/[#$＃￥¥*_~`^&|\\<>@%+={}\[\]]/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/^[：:、，,。.\-—\s]+|[：:、，,。.\-—\s”’」』】》"'`]+$/g, '')
+        .trim();
+    if (!title) return '';
+    if (title.length > 48) return '';
+    if (/^(?:标题|题目|篇名|名称|故事标题|小剧场|未命名|无标题|正文|故事正文)$/.test(title)) return '';
+    if (/^(?:请|帮我|麻烦|用户|根据|按照|写一|创作|生成|小剧场指令|指令)/.test(title)) return '';
+    if (/。/.test(title) && title.length > 12) return '';
+    return title;
+}
+
+/**
+ * 从模型输出中提取第一行标题并分离正文。
+ * 支持《标题》、"标题：《标题》"、带 $ 等特殊符号或指令前缀的写法；
+ * 提取不到干净标题时返回空 title，由调用方保留默认命名。
+ */
+export function extractLittleTheaterTitle(raw: string): LittleTheaterParsedOutput {
+    const text = String(raw || '').replace(/\r\n/g, '\n').trim();
+    if (!text) return { title: '', content: '' };
+    const lines = text.split('\n');
+    const firstIndex = lines.findIndex(line => line.trim());
+    if (firstIndex < 0) return { title: '', content: '' };
+    const firstLine = lines[firstIndex].trim();
+    const restLines = lines.slice(firstIndex + 1);
+    const restContent = restLines.join('\n').trim();
+
+    const inlineWrapped = /^(?:#{1,6}\s*)?(?:[【\[]?\s*(?:故事)?(?:标题|题目|篇名|名称)\s*[】\]]?\s*[:：]?\s*)?[《「『]([^》」』]{1,48})[》」』]\s*(.*)$/.exec(firstLine);
+    if (inlineWrapped) {
+        const title = cleanLittleTheaterTitle(inlineWrapped[1]);
+        const trailingRaw = inlineWrapped[2].trim();
+        const trailing = /^[。.!！?？:：、，,\s]*$/.test(trailingRaw) ? '' : trailingRaw;
+        const content = [trailing, restContent].filter(Boolean).join('\n').trim();
+        if (title && content) return { title, content };
+    }
+
+    const cleanFirst = cleanLittleTheaterTitle(firstLine);
+    const isPlausible = !!cleanFirst
+        && cleanFirst.length <= 40
+        && firstLine.length <= 60
+        && !/[。；;]/.test(cleanFirst)
+        && !(/,|，/.test(cleanFirst) && cleanFirst.length > 30)
+        && cleanFirst.split(/\s+/).length <= 8;
+    if (isPlausible && restContent) {
+        return { title: cleanFirst, content: restContent };
+    }
+    if (/^(?:#{1,6}\s*)?(?:[【\[]?\s*(?:故事)?(?:标题|题目|篇名|名称)\s*[】\]]?\s*[:：]?)\s*$/.test(firstLine)) {
+        return { title: '', content: restContent };
+    }
+    return { title: '', content: text };
 }
 
 function storageOf(): Storage | null {
@@ -219,6 +506,93 @@ export function upsertLittleTheaterStory(story: LittleTheaterStory): LittleTheat
 export function removeLittleTheaterStory(id: string): LittleTheaterStory[] {
     const next = loadLittleTheaterStories().filter(story => story.id !== id);
     persistLittleTheaterStories(next);
+    return next;
+}
+
+function normalizeRulePreset(raw: any): LittleTheaterRulePreset | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 40) : '';
+    const customRules = typeof raw.customRules === 'string' ? raw.customRules : '';
+    const worldbookIds = Array.isArray(raw.worldbookIds)
+        ? raw.worldbookIds.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+    const importedWorldbooks = Array.isArray(raw.importedWorldbooks)
+        ? raw.importedWorldbooks
+            .filter((book: any) => book && typeof book.title === 'string' && typeof book.content === 'string')
+            .map((book: any) => ({
+                id: String(book.id || createLittleTheaterId('lt-wb')),
+                title: book.title,
+                content: book.content,
+            }))
+        : [];
+    if (!name && !worldbookIds.length && !importedWorldbooks.length && !customRules.trim()) return null;
+    const now = Date.now();
+    return {
+        id: typeof raw.id === 'string' && raw.id ? raw.id : createLittleTheaterId('lt-rule'),
+        name: name || `预设方案 ${now.toString(36).slice(-4)}`,
+        worldbookIds,
+        importedWorldbooks: importedWorldbooks.length ? importedWorldbooks : undefined,
+        customRules,
+        createdAt: Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : now,
+        updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : now,
+    };
+}
+
+export function loadLittleTheaterRulePresets(): LittleTheaterRulePreset[] {
+    const storage = storageOf();
+    if (!storage) return [];
+    try {
+        const raw = storage.getItem(LITTLE_THEATER_RULE_PRESET_STORAGE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.presets) ? parsed.presets : [];
+        return (list as any[])
+            .map(normalizeRulePreset)
+            .filter((preset): preset is LittleTheaterRulePreset => !!preset)
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+    } catch (err) {
+        console.warn('[LittleTheater] 读取预设方案失败', err);
+        return [];
+    }
+}
+
+export function persistLittleTheaterRulePresets(presets: LittleTheaterRulePreset[]): void {
+    const storage = storageOf();
+    if (!storage) return;
+    try {
+        storage.setItem(LITTLE_THEATER_RULE_PRESET_STORAGE_KEY, JSON.stringify(presets));
+    } catch (err) {
+        console.warn('[LittleTheater] 保存预设方案失败', err);
+        throw new Error('保存预设方案失败：本地存储空间不足或被禁用');
+    }
+}
+
+export function saveLittleTheaterRulePreset(input: {
+    name: string;
+    worldbookIds: string[];
+    importedWorldbooks?: LittleTheaterImportedWorldbook[];
+    customRules: string;
+}): LittleTheaterRulePreset[] {
+    const list = loadLittleTheaterRulePresets();
+    const now = Date.now();
+    const preset = normalizeRulePreset({
+        id: createLittleTheaterId('lt-rule'),
+        name: input.name.trim() || `预设方案 ${list.length + 1}`,
+        worldbookIds: input.worldbookIds,
+        importedWorldbooks: input.importedWorldbooks,
+        customRules: input.customRules,
+        createdAt: now,
+        updatedAt: now,
+    });
+    if (!preset) throw new Error('当前没有可保存的世界书或头部规则');
+    const next = [preset, ...list].sort((a, b) => b.updatedAt - a.updatedAt);
+    persistLittleTheaterRulePresets(next);
+    return next;
+}
+
+export function removeLittleTheaterRulePreset(id: string): LittleTheaterRulePreset[] {
+    const next = loadLittleTheaterRulePresets().filter(preset => preset.id !== id);
+    persistLittleTheaterRulePresets(next);
     return next;
 }
 
@@ -344,7 +718,7 @@ export function buildLittleTheaterMessages(input: {
     userProfile: UserProfile | null | undefined;
     mode?: 'new' | 'continue' | 'regenerate';
     existingStory?: string;
-}): { system: string; user: string } {
+}): { system: string; user: string; wordRequirement: LittleTheaterWordRequirement } {
     const mode = input.mode || 'new';
     const config = input.config;
     const selectedCharacters = input.characters.filter(char => config.characterIds.includes(char.id));
@@ -362,6 +736,7 @@ export function buildLittleTheaterMessages(input: {
     const instruction = String(config.instruction || '').trim();
     const customRules = String(config.customRules || '').trim();
     const existingStory = String(input.existingStory || '').trim();
+    const wordRequirement = resolveLittleTheaterWordRequirement(instruction, mode === 'continue' ? 'continue' : 'story');
 
     const castNames = selectedCharacters.length
         ? selectedCharacters.map(char => char.name).join('、')
@@ -382,17 +757,18 @@ export function buildLittleTheaterMessages(input: {
                 '你是一位擅长中文长篇叙事的小说家，正在续写一篇小剧场长篇番外。',
                 '',
                 '【必须遵守】',
-                '1. 紧接已有正文的结尾继续往下写，只输出新续写的剧情，不要重复、改写或总结上文。',
-                '2. 一次性写完这一段完整续章（目标 1800~2800 个汉字），要有新的推进、冲突或情感发展与自然收束，不要只写一小节就停下。',
-                '3. 直接输出故事正文，不要输出章节标题、大纲、解释、字数统计，也不要用 Markdown 标题、代码块或分割线。',
+                '1. 紧接已有正文的结尾继续往下写，只输出新续写的剧情，不要重复、改写或总结上文，也不要再输出标题。',
+                `2. 一次性写完这一段完整续章，${wordRequirement.prompt}要有新的推进、冲突或情感发展与自然收束，不要只写一小节就停下。`,
+                '3. 直接输出故事正文，不要输出标题、章节标题、大纲、解释、字数统计，也不要用 Markdown 标题、代码块或分割线。',
                 '4. 严格保持与前文一致的角色姓名、外貌、性格、说话口吻、人物关系和世界观，尊重我的人设、世界书与头部规则。',
                 '5. 不要提及 AI、模型、提示词或“根据要求”等元话语。',
             ].join('\n'),
             user: [
                 sharedContext,
                 `【已有正文${existingStory.length > 12000 ? '（节选最近部分）' : ''}】\n${storyTail || '（暂无正文）'}`,
-                `【续写任务】\n请紧接上文结尾，继续写一段完整、自然收束的续章；保持第三人称或原文叙事视角，重点写 ${castNames} 的新经历与情感推进。`,
+                `【续写任务】\n请紧接上文结尾，继续写一段完整、自然收束的续章；字数要求：${wordRequirement.label}。保持第三人称或原文叙事视角，重点写 ${castNames} 的新经历与情感推进。`,
             ].filter(Boolean).join('\n\n'),
+            wordRequirement,
         };
     }
 
@@ -402,17 +778,18 @@ export function buildLittleTheaterMessages(input: {
             '你是一位擅长中文长篇叙事的小说家，正在为用户创作一篇完整的小剧场长篇番外。',
             '',
             '【必须遵守】',
-            '1. 必须一次性写完整个完整故事：从开场、发展、转折、高潮到自然收束全部写全，不要只写开头、大纲或一两个小节就停下。',
-            '2. 正文目标字数 3000~5000 个汉字，请充分展开场景、对话、动作、心理与感官细节，避免流水账和总结式提纲。',
-            '3. 直接输出故事正文，不要输出章节大纲、不要解释创作过程、不要写“字数：X”，不要使用 Markdown 标题、代码块或分割线；段落之间正常换行即可。',
+            '1. 第一行必须单独输出故事标题，用《》包裹（例如：《雨夜重逢》），标题简洁贴合剧情，不要带“标题：”等指令前缀或 $ 等特殊符号；从第二行开始空一行后直接输出正文。',
+            `2. 必须一次性写完整个完整故事：从开场、发展、转折、高潮到自然收束全部写全，不要只写开头、大纲或一两个小节就停下。${wordRequirement.prompt}`,
+            '3. 直接输出故事正文，不要输出章节大纲、不要解释创作过程、不要写“字数：X”，正文中不要重复标题，不要使用 Markdown 标题、代码块或分割线；段落之间正常换行即可。',
             '4. 严格保持角色姓名、外貌、性格、说话口吻和人物关系一致，尊重我的人设、世界书设定与自定义头部规则，不要 OOC。',
             '5. 不要提及 AI、模型、提示词或“根据你的要求”等元话语；故事要有完整结局和余韵。',
             ...(isRegenerate ? ['6. 请重新创作一篇全新的完整故事，不要照搬旧稿的情节、句子或结构。'] : []),
         ].join('\n'),
         user: [
             sharedContext,
-            `【创作任务】\n请围绕 ${castNames} 写一篇完整的小剧场长篇番外，目标 3000~5000 字，一次性写完包含开头、发展、高潮和结尾的完整故事，不要只写片段。${isRegenerate ? '（重新生成：请写出与旧稿不同的全新版本）' : ''}`,
+            `【创作任务】\n请围绕 ${castNames} 写一篇完整的小剧场长篇番外。字数要求：${wordRequirement.prompt}请在第一行用《》单独写出故事标题，然后另起一行写正文；一次性写完包含开头、发展、高潮和结尾的完整故事，不要只写片段。${isRegenerate ? '（重新生成：请写出与旧稿不同的全新版本）' : ''}`,
         ].filter(Boolean).join('\n\n'),
+        wordRequirement,
     };
 }
 
