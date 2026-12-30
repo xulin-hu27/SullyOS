@@ -5,13 +5,16 @@ import {
   IMAGE_GEN_SIZE_OPTIONS,
   createImageGenPresetId,
   fetchImageGenModels,
+  loadImageGenGlobalPrompt,
   loadImageGenStore,
   resolveImageSize,
+  saveImageGenGlobalPrompt,
   saveImageGenStore,
   subscribeImageGenStore,
   testImageGenPreset,
   validateImageGenPresetDraft,
   type ImageGenAspectRatio,
+  type ImageGenGlobalPrompt,
   type ImageGenPreset,
   type ImageGenStore,
 } from '../../utils/imageGenPresets';
@@ -68,6 +71,9 @@ export default function ImageGenSettings() {
   const [modelQuery, setModelQuery] = useState('');
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsStatus, setModelsStatus] = useState('');
+  const [globalPrompt, setGlobalPrompt] = useState<ImageGenGlobalPrompt>(() => loadImageGenGlobalPrompt());
+  const [savingGlobalPrompt, setSavingGlobalPrompt] = useState(false);
+  const [globalPromptStatus, setGlobalPromptStatus] = useState<{ tone: StatusTone; text: string } | null>(null);
 
   useEffect(() => subscribeImageGenStore(() => {
     const next = loadImageGenStore();
@@ -246,6 +252,28 @@ export default function ImageGenSettings() {
       addToast(`生图连接测试失败：${reason}`, 'error');
     } finally {
       setTesting(false);
+    }
+  };
+
+  const updateGlobalPrompt = (patch: Partial<ImageGenGlobalPrompt>) => {
+    setGlobalPrompt(current => ({ ...current, ...patch }));
+    setGlobalPromptStatus(null);
+  };
+
+  const saveGlobalPrompt = () => {
+    if (savingGlobalPrompt) return;
+    setSavingGlobalPrompt(true);
+    try {
+      const saved = saveImageGenGlobalPrompt(globalPrompt);
+      setGlobalPrompt(saved);
+      setGlobalPromptStatus({ tone: 'success', text: '通用提示词已保存，之后每次生图都会自动拼接' });
+      addToast('通用提示词已保存', 'success');
+    } catch (err: any) {
+      const message = err?.message || '保存失败';
+      setGlobalPromptStatus({ tone: 'error', text: message });
+      addToast(message, 'error');
+    } finally {
+      setSavingGlobalPrompt(false);
     }
   };
 
@@ -468,6 +496,50 @@ export default function ImageGenSettings() {
           <p className="text-[11px] leading-relaxed text-slate-400">保存后即可在聊天中使用；当前「设为当前」的预设会作为默认生图服务。测试连接会真实请求一次生图接口。</p>
         </div>
       )}
+
+      <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-white p-3.5" data-image-gen-global-prompt>
+        <div>
+          <div className="text-[11px] font-bold tracking-[0.12em] text-slate-500">通用提示词</div>
+          <p className="mt-1 text-xs leading-relaxed text-slate-500">
+            保存后每次生图都会自动拼接：正面提示词追加在画面描述之后，负面提示词通过接口的 negative_prompt 字段发送；不支持的接口会自动去掉该字段重试。
+          </p>
+        </div>
+        <label className="block" htmlFor="image-gen-positive-prompt">
+          <span className={FIELD_LABEL_CLASS}>正面提示词</span>
+          <textarea
+            id="image-gen-positive-prompt"
+            className={`${FIELD_CLASS} min-h-[92px] resize-y`}
+            value={globalPrompt.positive}
+            onChange={event => updateGlobalPrompt({ positive: event.target.value })}
+            placeholder="例如：masterpiece, best quality, soft lighting, film photograph"
+          />
+          <span className={FIELD_HELP_CLASS}>每次生图时自动接在画面描述后面，留空则不追加。</span>
+        </label>
+        <label className="block" htmlFor="image-gen-negative-prompt">
+          <span className={FIELD_LABEL_CLASS}>负面提示词</span>
+          <textarea
+            id="image-gen-negative-prompt"
+            className={`${FIELD_CLASS} min-h-[92px] resize-y`}
+            value={globalPrompt.negative}
+            onChange={event => updateGlobalPrompt({ negative: event.target.value })}
+            placeholder="例如：lowres, blurry, deformed hands, extra fingers, text, watermark"
+          />
+          <span className={FIELD_HELP_CLASS}>发送给支持负面提示词的生图接口；留空则不发送。</span>
+        </label>
+        {globalPromptStatus && (
+          <div className={`whitespace-pre-line rounded-2xl px-3 py-2 text-xs leading-relaxed ${globalPromptStatus.tone === 'error' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>
+            {globalPromptStatus.text}
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={saveGlobalPrompt}
+          disabled={savingGlobalPrompt}
+          className="min-h-[44px] w-full rounded-2xl bg-primary-fill px-3 text-xs font-bold text-on-primary transition-colors hover:bg-primary-fill-focus disabled:opacity-50"
+        >
+          {savingGlobalPrompt ? '保存中…' : '保存通用提示词'}
+        </button>
+      </div>
     </div>
   );
 }
