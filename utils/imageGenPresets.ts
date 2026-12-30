@@ -6,6 +6,7 @@ import { fetchLlm } from './anthropicApi';
 import { extractModelIds } from './modelList';
 import { IMAGE_GEN_STORAGE_KEY } from './imageGenPrompt';
 import { getBlobForRef, isBlobRef } from './blobRef';
+import type { CharacterProfile } from '../types';
 
 export { IMAGE_GEN_STORAGE_KEY };
 export const IMAGE_GEN_CHANGE_EVENT = 'sully-image-gen-presets-changed';
@@ -258,16 +259,94 @@ export function saveImageGenGlobalPrompt(input: Partial<ImageGenGlobalPrompt> | 
   return normalized;
 }
 
-/** 把通用正面/负面提示词与本次画面描述组合；正面接在描述后，负面交给接口的 negative_prompt 字段。 */
+const APPEARANCE_SECTION_LABEL = '外貌设定|外貌描述|外貌特征|人物外貌|人物外观|角色外貌|角色外观|外观设定|外观特征|形象设定|形象外观|外貌|长相|容貌|样貌|外形|外观|造型';
+const APPEARANCE_SECTION_STOP = '性格|人格|背景|经历|身份|职业|世界观|语言风格|说话方式|口头禅|喜好|兴趣|关系|能力|目标|补充设定|核心指令|系统指令|人物关系';
+const APPEARANCE_LINE_KEYWORDS = /(?:发色|发型|长发|短发|卷发|直发|马尾|双马尾|刘海|瞳色|眼睛|眸色|眼神|眉毛|睫毛|五官|脸型|面容|皮肤|肤色|身高|体型|身材|胸围|腰|腿|手|手指|锁骨|酒窝|痣|纹身|疤痕|服装|穿着|衣着|穿搭|常穿|外套|衬衫|卫衣|毛衣|西装|连衣裙|裙子|短裙|裤|制服|校服|婚纱|鞋|靴|袜|帽|鸭舌帽|眼镜|耳环|耳饰|项链|手链|戒指|发饰|发带|围巾|气质|轮廓|鼻梁|嘴唇|唇色|胡须|胡子|鬓角|美人痣)/;
+
+function truncateAppearance(text: string, max = 500): string {
+  const clean = String(text || '').replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+
+/**
+ * 读取角色在「神经链接」里的外貌设定：优先用专门的 appearancePrompt；
+ * 没有时从核心指令 / 世界观里提取外貌相关段落或句子（只取外貌，不读取聊天记录）。
+ */
+export function extractCharacterAppearanceText(character: Partial<CharacterProfile> | null | undefined): string {
+  if (!character) return '';
+  const raw = character as Record<string, unknown>;
+  const explicit = [raw.appearancePrompt, raw.appearanceDescription, raw.visualDescription, raw.appearance]
+    .find(value => typeof value === 'string' && value.trim());
+  if (typeof explicit === 'string' && explicit.trim()) return truncateAppearance(explicit);
+
+  const sources = [character.systemPrompt, character.worldview]
+    .filter((value): value is string => typeof value === 'string' && !!value.trim());
+  if (!sources.length) return '';
+
+  const inlineLabel = new RegExp(`^(?:[#*\\-\\s]*)(?:【)?(?:${APPEARANCE_SECTION_LABEL})(?:】)?\\s*[:：]\\s*(.+)$`);
+  const bracketInlineLabel = new RegExp(`^(?:[#*\\-\\s]*)【(?:${APPEARANCE_SECTION_LABEL})】(?:\\s*[:：]\\s*)?(.+)$`);
+  const labelOnly = new RegExp(`^(?:[#*\\-\\s]*)(?:【)?(?:${APPEARANCE_SECTION_LABEL})(?:】)?\\s*$`);
+  const stopLabel = new RegExp(`^(?:[#*\\-\\s]*)(?:【)?(?:${APPEARANCE_SECTION_STOP})(?:】)?\\s*[:：]?`);
+
+  const lines = sources.flatMap(source => source.split(/\r?\n/)).map(line => line.trim()).filter(Boolean);
+  const collected: string[] = [];
+  let inSection = false;
+  for (const line of lines) {
+    const inline = bracketInlineLabel.exec(line) || inlineLabel.exec(line);
+    if (inline) {
+      inSection = true;
+      if (inline[1].trim()) collected.push(inline[1].trim());
+      continue;
+    }
+    if (labelOnly.test(line)) {
+      inSection = true;
+      continue;
+    }
+    if (inSection) {
+      if (/^#{1,4}\s/.test(line) || stopLabel.test(line) || /^[【\[].+[】\]]\s*$/.test(line)) {
+        inSection = false;
+        continue;
+      }
+      collected.push(line);
+    }
+  }
+  if (collected.length) return truncateAppearance(Array.from(new Set(collected)).join('；'));
+
+  // 没有明显的小标题时，只捡包含外貌关键词的句子，避免把性格/经历整段带入画面。
+  const sentences = sources
+    .flatMap(source => source.split(/\r?\n|[。；;]/))
+    .map(line => line.trim())
+    .filter(line => line && APPEARANCE_LINE_KEYWORDS.test(line));
+  if (sentences.length) return truncateAppearance(Array.from(new Set(sentences)).join('；'));
+  return '';
+}
+
+export interface ImageGenPromptContext {
+  characterName?: string;
+  characterAppearance?: string;
+  faceLockEnabled?: boolean;
+}
+
+/** 把通用正面/负面提示词、角色外貌与人物锁脸说明组合成最终提示词；负面交给接口的 negative_prompt 字段。 */
 export function composeImageGenPrompt(
   prompt: string,
   globalPrompt: ImageGenGlobalPrompt = loadImageGenGlobalPrompt(),
+  context: ImageGenPromptContext = {},
 ): { prompt: string; negativePrompt: string } {
   const base = String(prompt || '').trim();
   const positive = String(globalPrompt?.positive || '').trim();
   const negativePrompt = String(globalPrompt?.negative || '').trim();
+  const appearance = String(context.characterAppearance || '').trim();
+  const characterName = String(context.characterName || '').trim() || '角色';
+  const parts: string[] = [];
+  if (base) parts.push(base);
+  if (appearance) parts.push(`角色外貌设定：${appearance}`);
+  if (context.faceLockEnabled) {
+    parts.push(`参考图 1 仅用于保持${characterName}的面部特征，不照搬参考图的服装、姿势或背景。`);
+  }
+  if (positive) parts.push(positive);
   return {
-    prompt: positive ? `${base}, ${positive}` : base,
+    prompt: parts.join('\n'),
     negativePrompt,
   };
 }
@@ -453,6 +532,60 @@ export interface ImageGenCallOptions {
   timeoutMs?: number;
   /** 人物锁脸参考图：blobref 令牌 / data URL / 图片地址；由调用方按角色设置传入 */
   referenceImage?: string;
+  faceLockEnabled?: boolean;
+  characterName?: string;
+  characterAppearance?: string;
+  /** 直接传入角色档案时自动读取外貌设定与名字（只读外貌，不带聊天记录） */
+  character?: Partial<CharacterProfile> | null;
+}
+
+class ImageReferenceUnsupportedError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'ImageReferenceUnsupportedError';
+    this.status = status;
+  }
+}
+
+class ImageEditsUnsupportedError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = 'ImageEditsUnsupportedError';
+    this.status = status;
+  }
+}
+
+function modelPrefersImageEdits(model: string): boolean {
+  return /^(gpt-image|dall-e-2|dalle-2)/i.test(String(model || '').trim());
+}
+
+function resolveImageGenEditsEndpoint(baseUrl: string): string {
+  const base = normalizeImageGenBaseUrl(baseUrl);
+  return base ? `${base}/images/edits` : '';
+}
+
+function dataUrlToImageBlob(dataUrl: string): Blob {
+  const match = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(dataUrl);
+  if (!match) throw new Error('人物锁脸参考图不是有效的 data URL，无法随 /images/edits 发送');
+  const mime = match[1] || 'image/png';
+  if (match[2]) {
+    const binary = atob(match[3]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+  return new Blob([decodeURIComponent(match[3])], { type: mime });
+}
+
+async function referenceImageToBlob(referenceImage: string): Promise<Blob> {
+  if (referenceImage.startsWith('data:')) return dataUrlToImageBlob(referenceImage);
+  const response = await fetch(referenceImage);
+  if (!response.ok) throw new Error(`人物锁脸参考图下载失败（HTTP ${response.status}）`);
+  const blob = await response.blob();
+  if (!blob.size) throw new Error('人物锁脸参考图为空，无法随请求发送');
+  return blob;
 }
 
 async function requestImageOnce(
@@ -478,6 +611,7 @@ async function requestImageOnce(
     return body;
   };
   let body = buildBody(true);
+  if (referenceImage && !body.image) throw new Error('人物锁脸参考图未能附到生图请求');
 
   const timeoutMs = options.timeoutMs ?? 180000;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -521,13 +655,17 @@ async function requestImageOnce(
           body = buildBody(false);
           continue;
         }
-        const finalDetail = referenceImage && [400, 404, 415, 422].includes(response.status)
-          ? `当前生图接口不支持人物锁脸参考图或拒绝了参考图请求：${detail}`
-          : detail;
         console.warn('[ImageGen] 生图接口返回错误', {
-          host: safeHost(endpoint), model: preset.model, status: response.status, detail: finalDetail,
+          host: safeHost(endpoint), model: preset.model, status: response.status, detail,
         });
-        reported = new Error(finalDetail);
+        if (referenceImage && [400, 404, 415, 422].includes(response.status)) {
+          reported = new ImageReferenceUnsupportedError(
+            `当前生图接口不支持人物锁脸参考图或拒绝了参考图请求：${detail}`,
+            response.status,
+          );
+          throw reported;
+        }
+        reported = new Error(detail);
         throw reported;
       }
       const picked = pickImageResult(json);
@@ -553,6 +691,163 @@ async function requestImageOnce(
   }
 }
 
+async function requestImageEditOnce(
+  preset: ImageGenPreset,
+  prompt: string,
+  negativePrompt: string,
+  referenceImage: string,
+  responseFormat: 'b64_json' | undefined,
+  options: ImageGenCallOptions,
+): Promise<ImageWireResult> {
+  const endpoint = resolveImageGenEditsEndpoint(preset.baseUrl);
+  if (!endpoint) throw new Error('生图预设未填写 Base URL');
+  if (typeof FormData === 'undefined') throw new ImageEditsUnsupportedError('/images/edits 需要 FormData 支持');
+  let referenceBlob: Blob;
+  try {
+    referenceBlob = await referenceImageToBlob(referenceImage);
+  } catch (refErr: any) {
+    throw new Error(`人物锁脸参考图读取失败，无法随请求发送：${refErr?.message || '请重新上传或选择参考图'}`);
+  }
+  if (!referenceBlob.size) throw new Error('人物锁脸参考图为空，无法随请求发送');
+  const ext = referenceBlob.type.includes('jpeg') || referenceBlob.type.includes('jpg') ? 'jpg'
+    : referenceBlob.type.includes('webp') ? 'webp' : 'png';
+  const buildForm = (includeNegative: boolean): FormData => {
+    const form = new FormData();
+    form.append('model', preset.model.trim());
+    form.append('prompt', prompt);
+    form.append('n', '1');
+    form.append('size', resolveImageSize(preset));
+    if (responseFormat) form.append('response_format', responseFormat);
+    if (includeNegative && negativePrompt) form.append('negative_prompt', negativePrompt);
+    form.append('image', referenceBlob, `reference.${ext}`);
+    if (!form.get('image')) throw new Error('人物锁脸参考图未能附到 /images/edits 请求');
+    return form;
+  };
+  let form = buildForm(true);
+
+  const timeoutMs = options.timeoutMs ?? 180000;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timedOut = false;
+  const timer = controller ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs) : undefined;
+  const onOuterAbort = () => controller?.abort();
+  if (controller && options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  let status: number | undefined;
+  let reported: Error | null = null;
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetchLlm(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${preset.apiKey.trim() || 'sk-none'}`,
+        },
+        body: form,
+        signal: controller?.signal,
+        __sullyMeta: { appId: 'chat', appName: '消息', purpose: '生图（人物锁脸参考图）', ...(options.meta || {}) },
+      } as RequestInit);
+      status = response.status;
+      const text = await response.text();
+      const json = tryJson(text);
+      if (!response.ok) {
+        const detail = extractErrorMessage(json, text, response.status);
+        if (
+          attempt === 0
+          && negativePrompt
+          && form.has('negative_prompt')
+          && response.status === 400
+          && /negative[_ -]?prompt|unrecognized|unknown|unsupported|not support|extra input|additional propert/i.test(detail)
+        ) {
+          console.warn('[ImageGen] /images/edits 不接受 negative_prompt，去掉后重试', {
+            host: safeHost(endpoint), model: preset.model, detail,
+          });
+          form = buildForm(false);
+          continue;
+        }
+        const editsUnsupported = response.status === 404 || response.status === 405
+          || ([400, 415, 422].includes(response.status)
+            && /(?:edit|multipart|form|field|image|unsupported|not support|unrecognized|unknown|endpoint|route|not found|invalid url|extra input|additional propert)/i.test(detail));
+        console.warn('[ImageGen] /images/edits 返回错误', {
+          host: safeHost(endpoint), model: preset.model, status: response.status, detail,
+        });
+        if (editsUnsupported) {
+          reported = new ImageEditsUnsupportedError(detail, response.status);
+          throw reported;
+        }
+        reported = new Error(detail);
+        throw reported;
+      }
+      const picked = pickImageResult(json);
+      if (!picked) {
+        reported = new Error('接口已响应，但没有返回图片数据');
+        throw reported;
+      }
+      return picked;
+    }
+    throw reported || new Error('接口没有返回图片数据');
+  } catch (err: any) {
+    if (reported) throw reported;
+    const reason = timedOut ? `请求超时（${Math.round(timeoutMs / 1000)} 秒）`
+      : options.signal?.aborted ? '已取消'
+        : err?.name === 'AbortError' ? '请求已取消或超时'
+          : `网络请求失败：${err?.message || '请检查 Base URL 或网络'}`;
+    console.warn('[ImageGen] /images/edits 请求没有成功', { host: safeHost(endpoint), model: preset.model, status, reason });
+    throw new Error(reason);
+  } finally {
+    if (timer) clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+/** 有参考图时按模型/接口兼容策略发送：优先 /images/edits 或 generations 参考图参数，并自动互降级。 */
+async function requestImageWithReference(
+  preset: ImageGenPreset,
+  prompt: string,
+  negativePrompt: string,
+  referenceImage: string,
+  responseFormat: 'b64_json' | undefined,
+  options: ImageGenCallOptions,
+): Promise<ImageWireResult> {
+  const preferEdits = modelPrefersImageEdits(preset.model);
+  const host = safeHost(preset.baseUrl);
+  if (preferEdits) {
+    try {
+      const result = await requestImageEditOnce(preset, prompt, negativePrompt, referenceImage, responseFormat, options);
+      console.info('[ImageGen] 人物锁脸参考图已随 /images/edits 请求发送', { host, model: preset.model });
+      return result;
+    } catch (err: any) {
+      if (!(err instanceof ImageEditsUnsupportedError)) throw err;
+      console.warn('[ImageGen] /images/edits 不可用，改用 /images/generations 的参考图参数', {
+        host, model: preset.model, status: err.status, detail: err.message,
+      });
+    }
+    const fallback = await requestImageOnce(preset, prompt, negativePrompt, referenceImage, responseFormat, options);
+    console.info('[ImageGen] 人物锁脸参考图已随 /images/generations 的 image 参数发送', { host, model: preset.model });
+    return fallback;
+  }
+  try {
+    const result = await requestImageOnce(preset, prompt, negativePrompt, referenceImage, responseFormat, options);
+    console.info('[ImageGen] 人物锁脸参考图已随 /images/generations 的 image 参数发送', { host, model: preset.model });
+    return result;
+  } catch (err: any) {
+    if (!(err instanceof ImageReferenceUnsupportedError)) throw err;
+    console.warn('[ImageGen] generations 参考图参数被拒，尝试 /images/edits', {
+      host, model: preset.model, status: err.status, detail: err.message,
+    });
+    try {
+      const result = await requestImageEditOnce(preset, prompt, negativePrompt, referenceImage, responseFormat, options);
+      console.info('[ImageGen] 人物锁脸参考图已随 /images/edits 请求发送', { host, model: preset.model });
+      return result;
+    } catch (editErr: any) {
+      if (editErr instanceof ImageEditsUnsupportedError) {
+        throw new Error(`当前生图接口不支持人物锁脸参考图：${editErr.message}`);
+      }
+      throw editErr;
+    }
+  }
+}
+
 function safeHost(url: string): string {
   try { return new URL(url).host; } catch { return ''; }
 }
@@ -572,9 +867,20 @@ export async function generateImageFromPreset(
   if (invalid) throw new Error(invalid);
 
   const started = Date.now();
-  const { prompt: finalPrompt, negativePrompt } = composeImageGenPrompt(cleanPrompt);
-  const referenceImage = await resolveImageGenReferenceDataUrl(options.referenceImage);
-  const first = await requestImageOnce(preset, finalPrompt, negativePrompt, referenceImage, undefined, options);
+  const character = options.character || null;
+  let referenceImage = await resolveImageGenReferenceDataUrl(options.referenceImage);
+  const faceLockEnabled = options.faceLockEnabled ?? !!referenceImage;
+  if (faceLockEnabled && !referenceImage) {
+    throw new Error('已开启人物锁脸，但未能读取到参考图；请到「神经链接」角色编辑页上传或选择参考图');
+  }
+  if (!faceLockEnabled) referenceImage = '';
+  const { prompt: finalPrompt, negativePrompt } = composeImageGenPrompt(cleanPrompt, loadImageGenGlobalPrompt(), {
+    characterName: options.characterName || character?.name || '',
+    characterAppearance: options.characterAppearance ?? extractCharacterAppearanceText(character),
+    faceLockEnabled,
+  });
+  const requestImage = referenceImage ? requestImageWithReference : requestImageOnce;
+  const first = await requestImage(preset, finalPrompt, negativePrompt, referenceImage, undefined, options);
   if (first.b64) {
     const source = base64ToDataUrl(first.b64);
     console.info('[ImageGen] 生图完成', { model: preset.model, size: resolveImageSize(preset), ms: Date.now() - started });
@@ -590,7 +896,7 @@ export async function generateImageFromPreset(
     // 远程地址下载常被 CORS 拦住：请求接口直接返回 b64_json（dall-e / 部分中转站支持）
     console.warn('[ImageGen] 图片外链无法下载，改用 b64_json 重试', { host: safeHost(preset.baseUrl) });
     try {
-      const second = await requestImageOnce(preset, finalPrompt, negativePrompt, referenceImage, 'b64_json', options);
+      const second = await requestImage(preset, finalPrompt, negativePrompt, referenceImage, 'b64_json', options);
       if (second.b64) return base64ToDataUrl(second.b64);
       if (second.url) {
         if (second.url.startsWith('data:image/')) return second.url;
