@@ -19,6 +19,12 @@ export function messageLogText(m: Message, stickerName?: (url: string) => string
         const meta = m.metadata as any;
         return typeof meta?.imageGenImage === 'string' && meta.imageGenImage ? '[图片卡片（已生成）]' : '[图片卡片]';
     }
+    if (m.type === 'location_card') {
+        const meta = m.metadata as any;
+        const name = typeof meta?.locationName === 'string' ? meta.locationName.trim() : rawText.split(/\r?\n/)[0]?.trim();
+        const address = typeof meta?.locationAddress === 'string' ? meta.locationAddress.trim() : rawText.split(/\r?\n/).slice(1).join(' ').trim();
+        return `[位置：${name || '未知地点'}${address ? `｜${address}` : ''}]`;
+    }
     // 令牌（blobref:）也算媒体：图片二进制存在 blob_assets 里，正文位置只留一个短引用，
     // 内联进 prompt 同样是纯噪声。跟 groupChat/prompts.ts 的同款兜底保持一个口径。
     const trimmed = rawText.trim();

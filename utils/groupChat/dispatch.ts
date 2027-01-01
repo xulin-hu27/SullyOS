@@ -16,6 +16,7 @@ import {
 import { normalizeAssistantEmojiFormatting } from '../assistantActionFormat';
 import { extractHtmlBlocks } from '../htmlPrompt';
 import { extractImageGenPrompts, buildImageGenCardMetadata } from '../imageGenPresets';
+import { extractLocationCards, buildLocationCardMetadata, formatLocationMessageContent } from '../locationShare';
 import { resolveEmojiForSend } from '../applyAssistantPostProcessing';
 import { ChatParser } from '../chatParser';
 import { bilingualBubbleContent, hasVisibleBubbleText, normalizeTranslationTags, normalizeVoiceTags } from '../sanitize';
@@ -210,6 +211,29 @@ export async function dispatchMemberActions(actions: DirectorAction[], ctx: Disp
                     content: prompt,
                     metadata: {
                         ...buildImageGenCardMetadata(prompt),
+                        ...(psycheMeta || {}),
+                    },
+                });
+                await refresh();
+                await wait(300);
+            }
+        }
+
+        // 1.4 位置卡片 [[LOCATION: 地点名称|详细地址]]
+        if (/\[\[LOCATION\s*[:：]/i.test(contentForText)) {
+            const { locations, cleanedContent } = extractLocationCards(contentForText);
+            contentForText = cleanedContent;
+            for (const loc of locations) {
+                if (signal?.aborted) return;
+                const psycheMeta = takePsyche(targetId);
+                await saveLanded(ctx, {
+                    charId: targetId,
+                    groupId,
+                    role: 'assistant',
+                    type: 'location_card',
+                    content: formatLocationMessageContent(loc.name, loc.address),
+                    metadata: {
+                        ...buildLocationCardMetadata(loc.name, loc.address, 'ai'),
                         ...(psycheMeta || {}),
                     },
                 });

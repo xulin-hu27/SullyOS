@@ -11,6 +11,7 @@ import { cleanApiMessages } from '../promptMessageCleanup';
 import { normalizeVoiceTags } from '../sanitize';
 import { voiceLanguagePromptLabel } from '../voiceLanguage';
 import { buildImageGenPrompt, isImageGenAvailable } from '../imageGenPrompt';
+import { buildLocationTagPrompt } from '../locationShare';
 
 interface EmojiItem { name: string; url: string; categoryId?: string }
 
@@ -182,6 +183,14 @@ export function buildGroupHistoryBlock(
             // 回执行自带完整句子（[系统: X 领取了 Y 的红包]），不加名字前缀
             if (m.metadata?.packetReceipt) { lines.push(`${timePrefix}${packetHistoryLine(m, nameOf, now)}`); return; }
             content = packetHistoryLine(m, nameOf, now);
+        } else if (m.type === 'location_card') {
+            const locMeta = (m.metadata || {}) as any;
+            const locName = typeof locMeta.locationName === 'string' ? locMeta.locationName.trim() : '';
+            const locAddress = typeof locMeta.locationAddress === 'string' ? locMeta.locationAddress.trim() : '';
+            const fallbackLines = rawText.split(/\r?\n/).map((line: string) => line.trim()).filter(Boolean);
+            const locTitle = locName || fallbackLines[0] || '未知地点';
+            const locDetail = locAddress || fallbackLines.slice(1).join('\n');
+            content = `[${name}分享了位置卡片：地点名称：${locTitle}${locDetail ? `；详细位置：${locDetail}` : ''}]`;
         } else if (m.type === 'image_gen_card') {
             // 生图卡片按私聊口径写成系统占位，避免画面描述被模型当成角色真的说过的话。
             const meta = m.metadata as any;
@@ -314,11 +323,13 @@ ${history.attachedImagesNote}
 - 检查每个角色与用户已经建立的关系。私聊不必成为群聊主题，但 U 还是同一个 U，关系事实不能重置。
 - 但参考"对话质量"——不要因为私聊状态就给出套路化反应，也不要让所有角色用同一种方式表达关心。
 
-${imageGenPrompt ? `${imageGenPrompt}\n\n` : ''}### 输出格式 (JSON Array)
+${imageGenPrompt ? `${imageGenPrompt}\n\n` : ''}${buildLocationTagPrompt()}
+
+### 输出格式 (JSON Array)
 [
   {
     "charId": "角色的ID",
-    "content": "发言内容... (可以是文本、[[SEND_EMOJI: name]]${imageGenPrompt ? '、[[IMAGE_GEN: 画面描述]]' : ''} 或 [[PRIVATE: content]])"
+    "content": "发言内容... (可以是文本、[[SEND_EMOJI: name]]${imageGenPrompt ? '、[[IMAGE_GEN: 画面描述]]' : ''}、[[LOCATION: 地点名称|详细地址]] 或 [[PRIVATE: content]])"
   },
   ...
 ]`;
@@ -353,7 +364,9 @@ ${history.attachedImagesNote}
 7. 对话质量沿用你的私聊标准：拒绝套路化反应；想表达在乎就提一个只有你们之间才有的具体细节，而不是空泛的关心句；把名字遮住也能从语气认出这句话是你说的；情绪要有层次。
 8. 角色之间可以互相接话、起哄，不必每句都对着用户说；也允许你只回应群里另一位成员刚说的话。但不要因为前面的人采用了某种态度，就自动复制同一种对 U 的态度——按你自己和 U 的关系反应。
 9. 引用回复（可选）：想针对记录里某条具体发言回复时，在你的内容开头加 \`[[QUOTE: 原话片段]]\`（片段取原话开头几个字即可）。偶尔用，别每条都引用。
-10. 红包（可选）：记录里有「拼手气红包…还剩 n 份可抢」且你想抢时，单独一行输出 \`[[GRAB_PACKET]]\` 并配一句真实反应；看到发给自己的专属红包，用 \`[[GRAB_PACKET]]\` 收下或 \`[[RETURN_PACKET]]\` 退回并说明原因。你也可以主动发：拼手气 \`[[SEND_PACKET: lucky:总额:份数:祝福语]]\`，专属 \`[[SEND_PACKET: direct:对方名字:金额:祝福语]]\`。抢不抢由你的性格决定，金额别离谱。${imageGenPrompt}`;
+10. 红包（可选）：记录里有「拼手气红包…还剩 n 份可抢」且你想抢时，单独一行输出 \`[[GRAB_PACKET]]\` 并配一句真实反应；看到发给自己的专属红包，用 \`[[GRAB_PACKET]]\` 收下或 \`[[RETURN_PACKET]]\` 退回并说明原因。你也可以主动发：拼手气 \`[[SEND_PACKET: lucky:总额:份数:祝福语]]\`，专属 \`[[SEND_PACKET: direct:对方名字:金额:祝福语]]\`。抢不抢由你的性格决定，金额别离谱。${imageGenPrompt}
+
+${buildLocationTagPrompt()}`;
 }
 
 /**
