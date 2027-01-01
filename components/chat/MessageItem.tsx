@@ -49,6 +49,8 @@ import TokenImg from '../os/TokenImg';
 import EmojiImage from './EmojiImage';
 import ChatImage from './ChatImage';
 import ImageGenCard from './ImageGenCard';
+import { MapPin } from '@phosphor-icons/react';
+import { getLocationCardData } from '../../utils/locationShare';
 import { tapArea } from './tapArea';
 import { useImageViewer } from '../os/ImageViewer';
 import { SARSpeechSwitch } from '../sar/SARSpeechSwitch';
@@ -3012,6 +3014,10 @@ const MessageItem = React.memo(({
         return <ImageGenCard m={m} charName={charName} commonLayout={commonLayout} selectionMode={selectionMode} />;
     }
 
+    if (m.type === 'location_card') {
+        return commonLayout(<LocationCardView m={m} isUser={isUser} charName={charName} />);
+    }
+
     if (m.type === 'html_card') {
         const meta: any = m.metadata || {};
         const html: string = (typeof meta.htmlSource === 'string' && meta.htmlSource) ? meta.htmlSource : '';
@@ -3862,6 +3868,143 @@ const MessageItem = React.memo(({
 
 // System-authored diary/settlement/call cards bypass the normal bubble layout.
 // They still participate in the same whitebox styling contract.
+const LocationCardView: React.FC<{ m: Message; isUser: boolean; charName?: string }> = ({ m, isUser, charName }) => {
+    const { name, address } = getLocationCardData(m);
+    return (
+        <div className="sully-chat-card-face w-64 max-w-full overflow-hidden rounded-2xl border border-sky-100 bg-white shadow-sm" data-card-kind="location_card">
+            <div className="relative bg-gradient-to-br from-sky-50 via-indigo-50/70 to-white px-3.5 py-3">
+                <div className="flex items-start gap-2.5">
+                    <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-sky-500/10 text-sky-600 sully-chat-card-media">
+                        <MapPin className="h-5 w-5" weight="fill" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                        <div className="text-[10px] font-bold tracking-[0.16em] text-sky-500 sully-chat-card-label">位置分享</div>
+                        <div className="mt-0.5 break-words text-sm font-bold leading-snug text-slate-800 sully-chat-card-title">{name}</div>
+                    </div>
+                </div>
+            </div>
+            <div className="px-3.5 pb-3 pt-2.5 sully-chat-card-body">
+                <div className="rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2">
+                    <div className="text-[10px] font-bold text-slate-400 sully-chat-card-label">详细位置</div>
+                    <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-slate-600 sully-chat-card-desc">{address || '未填写详细位置'}</div>
+                </div>
+            </div>
+            <div className="flex items-center justify-between border-t border-slate-100 px-3.5 py-2 text-[10px] text-slate-400 sully-chat-card-footer">
+                <span>位置卡片</span>
+                <span>{isUser ? '我分享的位置' : `${charName || '对方'}分享的位置`}</span>
+            </div>
+        </div>
+    );
+};
+
+export const LocationPickerModal: React.FC<{
+    open: boolean;
+    onClose: () => void;
+    onSend: (name: string, address: string) => boolean | void | Promise<boolean | void>;
+}> = ({ open, onClose, onSend }) => {
+    const [name, setName] = useState('');
+    const [address, setAddress] = useState('');
+    const [error, setError] = useState('');
+    const [sending, setSending] = useState(false);
+
+    useEffect(() => {
+        if (open) {
+            setName('');
+            setAddress('');
+            setError('');
+            setSending(false);
+        }
+    }, [open]);
+
+    useEffect(() => {
+        if (!open) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onClose();
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [open, onClose]);
+
+    if (!open) return null;
+
+    const submit = async () => {
+        if (sending) return;
+        const cleanName = name.trim();
+        const cleanAddress = address.trim();
+        if (!cleanName) {
+            setError('请填写地点名称');
+            return;
+        }
+        setError('');
+        setSending(true);
+        try {
+            const result = await onSend(cleanName, cleanAddress);
+            if (result === false) {
+                setError('发送失败，请重试');
+                setSending(false);
+                return;
+            }
+            onClose();
+        } catch (err) {
+            console.warn('[Location] 发送位置失败', err);
+            setError('发送失败，请重试');
+            setSending(false);
+        }
+    };
+
+    const content = (
+        <div className="fixed inset-0 z-[9999] flex items-end justify-center bg-slate-900/40 p-4 backdrop-blur-[2px] sm:items-center" role="dialog" aria-modal="true" aria-label="发送位置" onMouseDown={(e) => { if (e.target === e.currentTarget && !sending) onClose(); }}>
+            <form onSubmit={(e) => { e.preventDefault(); void submit(); }} className="w-full max-w-sm overflow-hidden rounded-3xl border border-white/70 bg-white shadow-2xl sully-chat-dialog">
+                <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+                    <div className="flex items-center gap-2">
+                        <span className="grid h-8 w-8 place-items-center rounded-xl bg-sky-50 text-sky-500"><MapPin className="h-4 w-4" weight="fill" /></span>
+                        <div>
+                            <div className="text-sm font-bold text-slate-800 sully-chat-dialog-title">发送位置</div>
+                            <div className="mt-0.5 text-[10px] text-slate-400 sully-chat-dialog-note">手动填写后会以位置卡片发送</div>
+                        </div>
+                    </div>
+                    <button type="button" onClick={onClose} disabled={sending} className="grid h-8 w-8 place-items-center rounded-full text-slate-400 hover:bg-slate-100 disabled:opacity-40" aria-label="关闭">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="h-4 w-4"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                    </button>
+                </div>
+                <div className="space-y-3 px-5 py-4">
+                    <div>
+                        <label className="mb-1.5 block text-xs font-bold text-slate-500 sully-chat-dialog-label">地点名称 <span className="text-rose-400">*</span></label>
+                        <input
+                            value={name}
+                            onChange={(e) => { setName(e.target.value); if (error) setError(''); }}
+                            placeholder="例如：星海咖啡馆 · 天台"
+                            maxLength={60}
+                            autoFocus
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-800 outline-none transition-all placeholder:text-slate-400 focus:border-sky-300 focus:bg-white sully-chat-dialog-input"
+                        />
+                    </div>
+                    <div>
+                        <label className="mb-1.5 block text-xs font-bold text-slate-500 sully-chat-dialog-label">详细位置描述</label>
+                        <textarea
+                            value={address}
+                            onChange={(e) => setAddress(e.target.value)}
+                            placeholder="例如：临江路 88 号，三楼靠窗位置，地铁站 B 口步行 5 分钟"
+                            rows={3}
+                            maxLength={200}
+                            className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 outline-none transition-all placeholder:text-slate-400 focus:border-sky-300 focus:bg-white sully-chat-dialog-input"
+                        />
+                    </div>
+                    {error && <div className="rounded-xl bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-500">{error}</div>}
+                </div>
+                <div className="flex gap-2.5 border-t border-slate-100 px-5 py-4">
+                    <button type="button" onClick={onClose} disabled={sending} className="flex-1 rounded-xl bg-slate-100 py-2.5 text-xs font-bold text-slate-500 transition-colors hover:bg-slate-200 disabled:opacity-50 sully-chat-dialog-cancel">取消</button>
+                    <button type="submit" disabled={sending} className="flex-1 rounded-xl bg-sky-500 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-sky-600 disabled:opacity-50 sully-chat-dialog-primary">
+                        {sending ? '发送中…' : '发送位置'}
+                    </button>
+                </div>
+            </form>
+        </div>
+    );
+
+    return typeof document !== 'undefined' ? createPortal(content, document.body) : content;
+};
+
 export default function ChatMessage(props:MessageItemProps){
  return props.msg.role==='system'
   ? <ChatCardSurface message={props.msg}><div className="sully-chat-system"> <MessageItem {...props}/> </div></ChatCardSurface>
