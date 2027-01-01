@@ -15,6 +15,7 @@ import {
 } from './redpacket';
 import { normalizeAssistantEmojiFormatting } from '../assistantActionFormat';
 import { extractHtmlBlocks } from '../htmlPrompt';
+import { extractImageGenPrompts } from '../imageGenPresets';
 import { resolveEmojiForSend } from '../applyAssistantPostProcessing';
 import { ChatParser } from '../chatParser';
 import { bilingualBubbleContent, hasVisibleBubbleText, normalizeTranslationTags, normalizeVoiceTags } from '../sanitize';
@@ -192,9 +193,34 @@ export async function dispatchMemberActions(actions: DirectorAction[], ctx: Disp
             }
         }
 
+        // 1.4 生图卡片：复用私聊的 IMAGE_GEN 标签正则提取，把标签落成 image_gen_card 消息，
+        // 剩余文本继续走引用/分气泡逻辑；charId 用当前发言成员，保证群内不同角色都能出卡片。
+        let contentForText = publicContent;
+        if (/\[\[IMAGE_GEN\s*[:：]/i.test(contentForText)) {
+            const { prompts, cleanedContent } = extractImageGenPrompts(contentForText);
+            contentForText = cleanedContent;
+            for (const prompt of prompts) {
+                if (signal?.aborted) return;
+                const psycheMeta = takePsyche(targetId);
+                await saveLanded(ctx, {
+                    charId: targetId,
+                    groupId,
+                    role: 'assistant',
+                    type: 'image_gen_card',
+                    content: prompt,
+                    metadata: {
+                        imageGenPrompt: prompt,
+                        imageGenStatus: 'pending',
+                        ...(psycheMeta || {}),
+                    },
+                });
+                await refresh();
+                await wait(300);
+            }
+        }
+
         // 1.5 HTML 卡片（群 HTML 模式开启时）：[html]...[/html] 块抽成 html_card 消息，
         // 剩余文本继续走分气泡（字段对齐私聊 applyAssistantPostProcessing 的落库格式）
-        let contentForText = publicContent;
         if (ctx.htmlMode && /\[html\]/i.test(contentForText)) {
             const { blocks, cleanedContent } = extractHtmlBlocks(contentForText);
             contentForText = cleanedContent;

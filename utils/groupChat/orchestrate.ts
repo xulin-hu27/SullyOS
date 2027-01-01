@@ -7,6 +7,7 @@ import { isOutputLimitError, outputLimitIncompleteMessage, outputLimitShortMessa
 import { describeRevisionBubble } from '../chatRerollPrompt';
 import { extractPacketCommands } from './redpacket';
 import { stripCustomAppShortcutText } from '../customApps/shortcutText';
+import { extractImageGenPrompts } from '../imageGenPresets';
 import { describeShortcutTags, stripShortcutsInPrivate } from './appShortcuts';
 
 // ─── 草稿 ───
@@ -99,6 +100,7 @@ const BLOCK_PAIRS: [RegExp, RegExp][] = [
     [/<原文/g, /<\/原文>/g],
     [/<[译譯]文/g, /<\/[译譯]文>/g],
     [/\[html\]/gi, /\[\/html\]/gi],
+    [/\[\[\s*IMAGE_GEN\s*[:：]/gi, /\]\]/g],
 ];
 
 /** 逐个找 [[PRIVATE 和它的 ]]，返回这一行结束时悄悄话是否还开着。 */
@@ -132,7 +134,9 @@ export function lineMakesBubble(content: string): boolean {
 
 /** 这条会不会落一条文字气泡：截断标记只挂在文字气泡上（同 dispatch 的 lastTextId）。 */
 export function lineMakesText(content: string): boolean {
-    return !!spokenPart(content)
+    const spoken = spokenPart(content);
+    if (!spoken) return false;
+    return !!extractImageGenPrompts(spoken).cleanedContent
         .replace(/\[html\][\s\S]*?\[\/html\]/gi, '')
         .replace(/\[{1,2}\s*SEND_EMOJI\s*[:：][^\]]*\]{1,2}/gi, '')
         .replace(/\[{1,2}\s*(?:QUOTE|引用)\s*[:：][^\]]*\]{1,2}/gi, '')
