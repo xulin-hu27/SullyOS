@@ -17,7 +17,8 @@ import { createPortal } from 'react-dom';
 import { useOS } from '../context/OSContext';
 import { DB } from '../utils/db';
 import { Message, GroupProfile, GroupNpc, ScheduleSlot, CharacterProfile, MessageType, ChatTheme, EmojiCategory, Emoji, DailySchedule } from '../types';
-import MessageItem, { ThinkingChainBlock } from '../components/chat/MessageItem';
+import MessageItem, { ThinkingChainBlock, LocationPickerModal } from '../components/chat/MessageItem';
+import { buildLocationCardMetadata, formatLocationMessageContent } from '../utils/locationShare';
 import { ChatImageGroup } from '../components/chat/ChatImage';
 import { useCropPicker } from '../components/os/ImageCropDialog';
 import { renderGroupMessageBody } from '../components/chat/GroupMessageBody';
@@ -155,7 +156,7 @@ import { abortGroupRound, beginGroupRound, endGroupRound, getGroupRoundFailure, 
 import { newGroupRoundLanding, readGroupWindow, settleGroupReroll, type GroupRoundLanding } from '../utils/groupChat/reroll';
 import { CharacterGroupFilterBar, filterCharactersByGroup, GROUP_FILTER_ALL } from '../components/character/CharacterGroupFilter';
 // 群聊输入区/表情面板使用共享 ChatInputArea。
-import { UsersThree, Money, GearSix, Image as ImageIcon, ArrowsClockwise, PaintBrush, Code, Question, DiceFive, BookOpenText } from '@phosphor-icons/react';
+import { UsersThree, Money, GearSix, Image as ImageIcon, ArrowsClockwise, PaintBrush, Code, Question, DiceFive, BookOpenText, MapPin } from '@phosphor-icons/react';
 import '../components/chat/ChatDecorationPanel.css';
 import ChatHeaderShell from '../components/chat/ChatHeaderShell';
 import ChatInputArea from '../components/chat/ChatInputArea';
@@ -983,11 +984,11 @@ const GroupChat: React.FC = () => {
     // 同一个 JS 任务里连点两下发送时，两次读到的都是还没清空的输入框（setInput 要到下一次渲染才生效），
     // 靠同步的锁挡住第二下。只锁文字：连点两下表情、连发两张图是用户真想发两条。
     const textSendingRef = useRef(false);
-    const handleSendMessage = async (content: string, type: MessageType = 'text', metadata?: any) => {
-        if (!activeGroup) return;
-        if (type === 'text' && !content.trim()) return;
+    const handleSendMessage = async (content: string, type: MessageType = 'text', metadata?: any): Promise<boolean> => {
+        if (!activeGroup) return false;
+        if (type === 'text' && !content.trim()) return false;
         if (type === 'text') {
-            if (textSendingRef.current) return;
+            if (textSendingRef.current) return false;
             textSendingRef.current = true;
         }
         // 发消息隐含「回到当前聊天」（同私聊）
@@ -1037,7 +1038,7 @@ const GroupChat: React.FC = () => {
                 setInput(current => current || content);
                 if (!localStorage.getItem(draftKey)) localStorage.setItem(draftKey, content);
                 addToast('发送失败，请重试', 'error');
-                return;
+                return false;
             }
             sent = true;
             setGroupRoundFailure(activeGroup.id, null);
@@ -1048,9 +1049,10 @@ const GroupChat: React.FC = () => {
             if (type !== 'text' && !inputPreferences.autoReply) {
                 setShowPanel('none');
             }
+            return sent;
         } finally {
             if (type === 'text') textSendingRef.current = false;
-            finishSend(sent && ['text', 'image', 'emoji'].includes(type));
+            finishSend(sent && ['text', 'image', 'emoji', 'location_card'].includes(type));
         }
     };
 
@@ -1303,9 +1305,11 @@ const GroupChat: React.FC = () => {
     // ChatInputArea 的面板动作。表情包管理（导入、改名、删除、分类）都打开私聊同一个表情库；
     // 私聊长按单个表情、分类弹出的小菜单在 ChatModals 里，群聊直接进表情库，在那里做同样的操作。
     const [recordManagerOpen, setRecordManagerOpen] = useState(false);
+    const [locationModalOpen, setLocationModalOpen] = useState(false);
     const handlePanelAction = (type: string, payload?: any) => {
         switch (type) {
             case 'export-chat': setShowPanel('none'); setRecordManagerOpen(true); break;
+            case 'location': setShowPanel('none'); setLocationModalOpen(true); break;
             case 'send-emoji':
                 handleSendMessage(payload.url, 'emoji', {stickerName:payload.name});
                 break;
@@ -1871,7 +1875,7 @@ const GroupChat: React.FC = () => {
                 const translationConfig = groupTranslationConfig(group, member.id);
                 const outputStylePrompt = translationConfig
                     // 生图说明已由 buildRoundRobinInstruction 按群聊口径注入，这里关掉避免重复拼接
-                    ? buildChatOutputStylePrompt({ charName: member.name, userName: userProfile.name, translationConfig, imageGenEnabled: false }).prompt
+                    ? buildChatOutputStylePrompt({ charName: member.name, userName: userProfile.name, translationConfig, imageGenEnabled: false, locationShareEnabled: false }).prompt
                     : '';
                 const voicePrompt = isGroupVoiceActive(group, member) ? buildChatVoicePrompt(member) : '';
                 const systemPrompt = `${header}${memberBlock.stable}\n\n${buildRoundRobinInstruction(member.name, { ...history, text: '（见下方独立消息历史）' }, emojiContextStr)}${htmlPromptExt}${psychePrompt ? `\n\n${psychePrompt}` : ''}${outputStylePrompt}${voicePrompt}${buildGroupShortcutPrompt(appPrompt.shortcuts, 'member')}\n`;
@@ -2628,6 +2632,13 @@ const GroupChat: React.FC = () => {
                             <span className="sully-chat-action-label text-xs font-bold">相册</span>
                         </button>
 
+                        <button data-chat-action="location" onClick={() => { setShowPanel('none'); setLocationModalOpen(true); }} className="sully-chat-action flex flex-col items-center gap-2 active:scale-95 transition-transform text-slate-600">
+                            <div className="sully-chat-action-icon w-14 h-14 rounded-2xl flex items-center justify-center shadow-sm border bg-sky-50 text-sky-500 border-sky-100">
+                                <MapPin className="w-6 h-6" weight="fill" />
+                            </div>
+                            <span className="sully-chat-action-label text-xs font-bold">定位</span>
+                        </button>
+
                         <button data-chat-action="red-packet" onClick={() => { setModalType('transfer'); setShowPanel('none'); trackEvent('打开发红包面板'); }} className="sully-chat-action flex flex-col items-center gap-2 active:scale-95 transition-transform text-slate-600">
                             <div className="sully-chat-action-icon w-14 h-14 rounded-2xl flex items-center justify-center shadow-sm border bg-orange-50 text-orange-400 border-orange-100">
                                 <Money className="w-6 h-6" weight="bold" />
@@ -2700,6 +2711,12 @@ const GroupChat: React.FC = () => {
             {/* .sully-chat-root 仅包裹群聊舞台；对话框与底部面板挂载在舞台外，避免白框顶层规则继承进系统界面。 */}
 
             {voiceDialogueLines && <DialogueVoicePanel lines={voiceDialogueLines} apiConfig={apiConfig} onClose={() => setVoiceDialogueLines(null)} />}
+
+            <LocationPickerModal
+                open={locationModalOpen}
+                onClose={() => setLocationModalOpen(false)}
+                onSend={(name, address) => handleSendMessage(formatLocationMessageContent(name, address), 'location_card', buildLocationCardMetadata(name, address, 'user'))}
+            />
 
             {/* --- Modals --- */}
             {modalType === 'games' && activeGroup && <GroupMiniGames key={activeGroup.id} group={activeGroup}

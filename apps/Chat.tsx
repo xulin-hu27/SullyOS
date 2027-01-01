@@ -70,7 +70,8 @@ import { isMcdActivatedInMessages, MCD_ACTIVATE_TRIGGER, MCD_DEACTIVATE_TRIGGER 
 import { isLuckinConfigured } from '../utils/luckinMcpClient';
 import { setLuckinSessionLocation } from '../utils/luckinLocation';
 import { isLuckinActivatedInMessages, LUCKIN_ACTIVATE_TRIGGER, LUCKIN_DEACTIVATE_TRIGGER } from '../utils/luckinToolBridge';
-import MessageItem, { ThinkingChainBlock } from '../components/chat/MessageItem';
+import MessageItem, { ThinkingChainBlock, LocationPickerModal } from '../components/chat/MessageItem';
+import { buildLocationCardMetadata, formatLocationMessageContent } from '../utils/locationShare';
 import McdMiniApp from '../components/mcd/McdMiniApp';
 import LuckinLocationModal from '../components/luckin/LuckinLocationModal';
 import LuckinHelpModal from '../components/luckin/LuckinHelpModal';
@@ -1845,7 +1846,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         const finish = autoReply.beginSend(char?.id || null);
         try {
             const sent = await sendText(customContent, customType, metadata, recording);
-            finish(sent === true && (!customType || ['text', 'image', 'emoji'].includes(customType)));
+            finish(sent === true && (!customType || ['text', 'image', 'emoji', 'location_card'].includes(customType)));
+            return sent === true;
         } catch (error) {
             finish(false);
             throw error;
@@ -2039,6 +2041,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     };
 
     const [recordManagerOpen, setRecordManagerOpen] = useState(false);
+    const [locationModalOpen, setLocationModalOpen] = useState(false);
     const handlePanelAction = (type: string, payload?: any) => {
         // 只统计「打开某个面板 / 开关某个能力」这几个固定入口，名单写死在这里；
         // 选表情、选分类之类的动作不上报。
@@ -2054,6 +2057,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         }
         switch (type) {
             case 'export-chat': setShowPanel('none'); setRecordManagerOpen(true); break;
+            case 'location': setShowPanel('none'); setLocationModalOpen(true); break;
             case 'collaboration': setShowPanel('none'); setCollaborationOpen(true); break;
             case 'memory-link': openCalibration(); break;
             case 'favorites': setShowPanel('none'); setFavoritesPage('open'); break;
@@ -4447,6 +4451,11 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 confirmText="关闭，发送原文" cancelText="保留卡片"
                 onConfirm={() => answerLinkCard(false)} onCancel={() => answerLinkCard(true)} />
             {recordManagerOpen && char && <ChatRecordManager owner={{ id: char.id }} name={char.name} onClose={() => setRecordManagerOpen(false)} onImported={() => { void reloadMessages(visibleCountRef.current); }} />}
+            <LocationPickerModal
+                open={locationModalOpen}
+                onClose={() => setLocationModalOpen(false)}
+                onSend={(name, address) => handleSendText(formatLocationMessageContent(name, address), 'location_card', buildLocationCardMetadata(name, address, 'user'))}
+            />
             {confirmDialog}
             {IS_IOS_PACKAGE && <SelfHarmNoticeCard view={selfHarmNotice.view} listRef={scrollRef} onExpand={selfHarmNotice.expand} onClose={selfHarmNotice.close} />}
             <ChatModals
