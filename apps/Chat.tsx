@@ -111,6 +111,7 @@ import FavoritesPortal from '../components/chat/VoiceFavoritesPortal';
 import { appShortcutLaunch, useAppShortcut } from '../utils/appShortcutLaunch';
 import ForwardTargetModal from '../components/chat/ForwardTargetModal';
 import ChatModals from '../components/chat/ChatModals';
+import { buildResetImageGenMetadata, getImageGenOriginalPrompt } from '../utils/imageGenPresets';
 import ChatHistoryCleanupModal from '../components/chat/ChatHistoryCleanupModal';
 import ChatHistorySearch from '../components/chat/ChatHistorySearch';
 import { ChatHistoryEdge, ChatHistoryReturnBar } from '../components/chat/ChatHistoryWindowBar';
@@ -3117,6 +3118,26 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         trackEvent('编辑一条消息');
     };
 
+    const handleRegenerateImageMessage = async () => {
+        if (!selectedMessage) return;
+        const messageId = selectedMessage.id;
+        try {
+            const fresh = await DB.getMessageById(messageId);
+            const source = fresh || selectedMessage;
+            if (!source || source.type !== 'image_gen_card') return;
+            const originalPrompt = getImageGenOriginalPrompt(source);
+            const resetMetadata = buildResetImageGenMetadata(source.metadata, originalPrompt);
+            await DB.updateMessageMetadata(messageId, () => resetMetadata);
+            setMessages(prev => prev.map(m => m.id === messageId ? { ...m, metadata: resetMetadata } : m));
+            setModalType('none');
+            setSelectedMessage(null);
+            addToast('已清除图片，可重新生成', 'success');
+        } catch (err) {
+            console.warn('[ImageGen] 清除图片结果失败', err);
+            addToast('清除图片失败，请重试', 'error');
+        }
+    };
+
     const handleQuickReply = useCallback((message: Message) => {
         if (!char) return;
         setReplyTarget({
@@ -3210,6 +3231,13 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     const handleMessageLongPress = useCallback((msg: Message) => {
         setSelectedMessage(msg);
         setModalType('message-options');
+        if (msg.type === 'image_gen_card') {
+            void DB.getMessageById(msg.id).then(fresh => {
+                if (!fresh) return;
+                setSelectedMessage(prev => (prev && prev.id === fresh.id ? { ...prev, ...fresh } : prev));
+                setMessages(prev => prev.map(item => item.id === fresh.id ? { ...item, ...fresh } : item));
+            }).catch(() => {});
+        }
     }, []);
 
     const handleBatchDelete = async () => {
@@ -4462,7 +4490,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 onCreatePrompt={createNewPrompt} onEditPrompt={editSelectedPrompt} onSavePrompt={handleSavePrompt} onDeletePrompt={handleDeletePrompt}
                 onSetHistoryStart={handleSetHistoryStart} onRestoreAdaptiveContext={restoreAdaptiveContext} onJumpToMessageInChat={handleJumpToMessageInChat} onEnterSelectionMode={handleEnterSelectionMode}
                 onReplyMessage={handleReplyMessage} onEditMessageStart={() => { if (selectedMessage) { setEditContent(selectedMessage.content); setModalType('edit-message'); } }}
-                onConfirmEditMessage={confirmEditMessage} onDeleteMessage={handleDeleteMessage} onCopyMessage={handleCopyMessage} onCalibrateTurn={() => openCalibration()}
+                onConfirmEditMessage={confirmEditMessage} onDeleteMessage={handleDeleteMessage} onCopyMessage={handleCopyMessage} onRegenerateImage={handleRegenerateImageMessage} onCalibrateTurn={() => openCalibration()}
                 messageFavorited={!!(selectedMessage && contentFavoriteIds.has(contentFavoriteIdForMessage(selectedMessage)))}
                 onToggleMessageFavorite={selectedMessage ? () => handleToggleContentFavorite(selectedMessage) : undefined}
                 onDeleteEmoji={handleDeleteEmoji} onDeleteCategory={handleDeleteCategory} onRenameCategory={handleRenameCategory} onDownloadCategory={handleDownloadCategory}

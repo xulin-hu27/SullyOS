@@ -50,6 +50,7 @@ import { useReducedBlur } from '../utils/blurPolicy';
 import { parseDirectorActions, readRoundRobinReply, parseGroupTopicBox } from '../utils/groupChat/parse';
 import { GroupPacketMeta, PacketReceiptMeta, ClaimResult, claimPacket, effectivePacketStatus, makePacketMeta } from '../utils/groupChat/redpacket';
 import { messageLogText } from '../utils/groupChat/format';
+import { buildResetImageGenMetadata, getImageGenOriginalPrompt, isImageGenMessageGenerated } from '../utils/imageGenPresets';
 import { trackEvent } from '../utils/analytics';
 import { markAmsgStateDirty, markAmsgStateDirtyForAll, type AmsgDirtyReason } from '../utils/amsgStateSync';
 import StickerLibrary from '../components/chat/StickerLibrary';
@@ -593,6 +594,13 @@ const GroupChat: React.FC = () => {
         if (msg) {
             setSelectedMessage(msg);
             setModalType('message-options');
+            if (msg.type === 'image_gen_card') {
+                void DB.getMessageById(msg.id).then(fresh => {
+                    if (!fresh) return;
+                    setSelectedMessage(prev => (prev && prev.id === fresh.id ? { ...prev, ...fresh } : prev));
+                    setMessages(prev => prev.map(item => item.id === fresh.id ? { ...item, ...fresh } : item));
+                }).catch(() => {});
+            }
         }
         setShowPanel('none');
     }, []);
@@ -633,6 +641,27 @@ const GroupChat: React.FC = () => {
         setSelectedMessage(null);
         addToast('消息已删除', 'success');
         trackEvent('删除一条群消息');
+    };
+
+    const handleRegenerateImageMessage = async () => {
+        if (!selectedMessage) return;
+        const messageId = selectedMessage.id;
+        try {
+            const fresh = await DB.getMessageById(messageId);
+            const source = fresh || selectedMessage;
+            if (!source || source.type !== 'image_gen_card') return;
+            const originalPrompt = getImageGenOriginalPrompt(source);
+            const resetMetadata = buildResetImageGenMetadata(source.metadata, originalPrompt);
+            await DB.updateMessageMetadata(messageId, () => resetMetadata);
+            setMessages(prev => prev.map(m => m.id === messageId ? { ...m, metadata: resetMetadata } : m));
+            markGroupMembersDirty(activeGroup?.members || []);
+            setModalType('none');
+            setSelectedMessage(null);
+            addToast('已清除图片，可重新生成', 'success');
+        } catch (err) {
+            console.warn('[ImageGen] 清除群聊图片结果失败', err);
+            addToast('清除图片失败，请重试', 'error');
+        }
     };
 
     const handleStartEditMessage = () => {
@@ -1841,7 +1870,8 @@ const GroupChat: React.FC = () => {
                 // 译文与语音条照私聊：复用私聊的双语段（语种按成员自己的）和「🎤 语音消息功能」段。
                 const translationConfig = groupTranslationConfig(group, member.id);
                 const outputStylePrompt = translationConfig
-                    ? buildChatOutputStylePrompt({ charName: member.name, userName: userProfile.name, translationConfig }).prompt
+                    // 生图说明已由 buildRoundRobinInstruction 按群聊口径注入，这里关掉避免重复拼接
+                    ? buildChatOutputStylePrompt({ charName: member.name, userName: userProfile.name, translationConfig, imageGenEnabled: false }).prompt
                     : '';
                 const voicePrompt = isGroupVoiceActive(group, member) ? buildChatVoicePrompt(member) : '';
                 const systemPrompt = `${header}${memberBlock.stable}\n\n${buildRoundRobinInstruction(member.name, { ...history, text: '（见下方独立消息历史）' }, emojiContextStr)}${htmlPromptExt}${psychePrompt ? `\n\n${psychePrompt}` : ''}${outputStylePrompt}${voicePrompt}${buildGroupShortcutPrompt(appPrompt.shortcuts, 'member')}\n`;
@@ -2929,6 +2959,11 @@ const GroupChat: React.FC = () => {
                     {selectedMessage?.type === 'text' && (
                         <button onClick={handleCopyMessage} className="w-full py-3 bg-slate-50 text-slate-700 font-medium rounded-2xl active:bg-slate-100 transition-colors flex items-center justify-center gap-2 sully-chat-dialog-item" data-chat-dialog-item="copy">
                             复制文字
+                        </button>
+                    )}
+                    {isImageGenMessageGenerated(selectedMessage) && (
+                        <button onClick={() => { void handleRegenerateImageMessage(); }} className="w-full py-3 bg-slate-50 text-slate-700 font-medium rounded-2xl active:bg-slate-100 transition-colors flex items-center justify-center gap-2 sully-chat-dialog-item" data-chat-dialog-item="regenerate-image">
+                            重新生成
                         </button>
                     )}
                     {selectedMessage && (() => {
