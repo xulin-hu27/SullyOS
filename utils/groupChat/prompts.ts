@@ -10,6 +10,7 @@ import type { ThinkingChainSettings } from '../thinkingChainPrompt';
 import { cleanApiMessages } from '../promptMessageCleanup';
 import { normalizeVoiceTags } from '../sanitize';
 import { voiceLanguagePromptLabel } from '../voiceLanguage';
+import { buildImageGenPrompt, isImageGenAvailable } from '../imageGenPrompt';
 
 interface EmojiItem { name: string; url: string; categoryId?: string }
 
@@ -181,6 +182,15 @@ export function buildGroupHistoryBlock(
             // 回执行自带完整句子（[系统: X 领取了 Y 的红包]），不加名字前缀
             if (m.metadata?.packetReceipt) { lines.push(`${timePrefix}${packetHistoryLine(m, nameOf, now)}`); return; }
             content = packetHistoryLine(m, nameOf, now);
+        } else if (m.type === 'image_gen_card') {
+            // 生图卡片按私聊口径写成系统占位，避免画面描述被模型当成角色真的说过的话。
+            const meta = m.metadata as any;
+            const prompt = (typeof meta?.imageGenPrompt === 'string' && meta.imageGenPrompt.trim()) || rawText.trim();
+            const desc = prompt.length > 240 ? `${prompt.slice(0, 240)}…` : prompt;
+            const generated = typeof meta?.imageGenImage === 'string' && !!meta.imageGenImage;
+            content = generated
+                ? `[系统记录：${name} 先前发出的图片卡片已生成并展示（画面：${desc}）。这是历史占位，不要复述本句。]`
+                : `[系统记录：${name} 先前发出了图片卡片，界面显示为带画面描述和「生成图片」按钮的卡片（画面：${desc}），用户还没点击生成。这是历史占位，不要复述本句；要再展示图片仍使用 [[IMAGE_GEN: 画面描述]] 标签。]`;
         } else if (isMediaValue(rawText)) {
             // 令牌也算媒体：漏认会把它当正文内联进 prompt，出门时还被还原成整段 data URL
             content = '[媒体]';
@@ -212,12 +222,25 @@ export function buildGroupHistoryBlock(
 }
 
 /**
+ * 群聊生图能力说明：直接复用私聊的 IMAGE_GEN 标签说明与触发规则，
+ * 只补充群聊/导演 JSON 的落笔位置，避免模型把标签写到 JSON 外面或别人话里。
+ */
+function buildGroupImageGenPrompt(mode: 'director' | 'roundRobin'): string {
+    if (!isImageGenAvailable()) return '';
+    const placement = mode === 'director'
+        ? '在导演模式里，把 [[IMAGE_GEN: 画面描述]] 写进相应成员的 content 字符串里（建议单独一行，不要破坏 JSON 引号与转义）；只有该成员本人可以发这张卡片，标签不要放进别的成员内容或旁白。'
+        : '在群聊里，把 [[IMAGE_GEN: 画面描述]] 写进你自己的发言内容里（建议单独一行）；只有你本人可以发这张卡片。';
+    return `\n\n${buildImageGenPrompt()}\n\n### 【群聊生图适配】\n${placement}前端会按发言成员渲染成和私聊一样的「生成图片」卡片，由用户点击后再生成。`;
+}
+
+/**
  * 导演模式任务指令（接在角色档案块之后）。模板原文照搬自 GroupChat.tsx，一字未改。
  */
 export function buildDirectorInstruction(
     history: GroupHistoryBlock,
     emojiContextStr: string,
 ): string {
+    const imageGenPrompt = buildGroupImageGenPrompt('director');
     return `### 【AI 导演任务指令 (Director Mode)】
 当前场景：大家正在群里聊天。
 最近聊天记录：
@@ -291,11 +314,11 @@ ${history.attachedImagesNote}
 - 检查每个角色与用户已经建立的关系。私聊不必成为群聊主题，但 U 还是同一个 U，关系事实不能重置。
 - 但参考"对话质量"——不要因为私聊状态就给出套路化反应，也不要让所有角色用同一种方式表达关心。
 
-### 输出格式 (JSON Array)
+${imageGenPrompt ? `${imageGenPrompt}\n\n` : ''}### 输出格式 (JSON Array)
 [
   {
     "charId": "角色的ID",
-    "content": "发言内容... (可以是文本、[[SEND_EMOJI: name]] 或 [[PRIVATE: content]])"
+    "content": "发言内容... (可以是文本、[[SEND_EMOJI: name]]${imageGenPrompt ? '、[[IMAGE_GEN: 画面描述]]' : ''} 或 [[PRIVATE: content]])"
   },
   ...
 ]`;
@@ -309,6 +332,7 @@ export function buildRoundRobinInstruction(
     history: GroupHistoryBlock,
     emojiContextStr: string,
 ): string {
+    const imageGenPrompt = buildGroupImageGenPrompt('roundRobin');
     return `### 【本轮任务：以「${memberName}」的身份在群里发言】
 当前场景：大家正在群里聊天。
 最近聊天记录：
@@ -329,7 +353,7 @@ ${history.attachedImagesNote}
 7. 对话质量沿用你的私聊标准：拒绝套路化反应；想表达在乎就提一个只有你们之间才有的具体细节，而不是空泛的关心句；把名字遮住也能从语气认出这句话是你说的；情绪要有层次。
 8. 角色之间可以互相接话、起哄，不必每句都对着用户说；也允许你只回应群里另一位成员刚说的话。但不要因为前面的人采用了某种态度，就自动复制同一种对 U 的态度——按你自己和 U 的关系反应。
 9. 引用回复（可选）：想针对记录里某条具体发言回复时，在你的内容开头加 \`[[QUOTE: 原话片段]]\`（片段取原话开头几个字即可）。偶尔用，别每条都引用。
-10. 红包（可选）：记录里有「拼手气红包…还剩 n 份可抢」且你想抢时，单独一行输出 \`[[GRAB_PACKET]]\` 并配一句真实反应；看到发给自己的专属红包，用 \`[[GRAB_PACKET]]\` 收下或 \`[[RETURN_PACKET]]\` 退回并说明原因。你也可以主动发：拼手气 \`[[SEND_PACKET: lucky:总额:份数:祝福语]]\`，专属 \`[[SEND_PACKET: direct:对方名字:金额:祝福语]]\`。抢不抢由你的性格决定，金额别离谱。`;
+10. 红包（可选）：记录里有「拼手气红包…还剩 n 份可抢」且你想抢时，单独一行输出 \`[[GRAB_PACKET]]\` 并配一句真实反应；看到发给自己的专属红包，用 \`[[GRAB_PACKET]]\` 收下或 \`[[RETURN_PACKET]]\` 退回并说明原因。你也可以主动发：拼手气 \`[[SEND_PACKET: lucky:总额:份数:祝福语]]\`，专属 \`[[SEND_PACKET: direct:对方名字:金额:祝福语]]\`。抢不抢由你的性格决定，金额别离谱。${imageGenPrompt}`;
 }
 
 /**
