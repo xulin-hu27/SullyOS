@@ -9,6 +9,7 @@ import {
     extractCharacterAppearanceText,
     generateImageFromPreset,
     getDefaultImageGenPreset,
+    getImageGenOriginalPrompt,
     loadImageGenGlobalPrompt,
     loadImageGenStore,
     type ImageGenPreset,
@@ -48,12 +49,12 @@ const ImageGenCard: React.FC<{
 
     useEffect(() => {
         const image = typeof m.metadata?.imageGenImage === 'string' ? m.metadata.imageGenImage : '';
-        if (image) {
-            setGeneratedImage(image);
-            const desc = typeof m.metadata?.imageGenPrompt === 'string' ? m.metadata.imageGenPrompt.trim() : '';
-            if (desc) setSavedDescription(desc);
-        }
-    }, [m.metadata?.imageGenImage, m.metadata?.imageGenPrompt]);
+        setGeneratedImage(image);
+        const desc = typeof m.metadata?.imageGenPrompt === 'string' && m.metadata.imageGenPrompt.trim()
+            ? m.metadata.imageGenPrompt.trim()
+            : getImageGenOriginalPrompt(m);
+        if (desc) setSavedDescription(desc);
+    }, [m.metadata?.imageGenImage, m.metadata?.imageGenPrompt, m.metadata?.imageGenOriginalPrompt, m.content]);
 
     // 消息列表有时还拿着生成前的旧 metadata（例如卡片卸载重挂），这里按 id 回查一次数据库保持状态一致。
     useEffect(() => {
@@ -174,18 +175,23 @@ const ImageGenCard: React.FC<{
                 gallerySaved = false;
                 console.warn('[ImageGen] 卡片生图保存相册失败，聊天图片照常保留', galleryErr);
             }
-            await DB.updateMessageMetadata(m.id, (prev: any) => ({
-                ...(prev || {}),
-                imageGenPrompt: description,
-                imageGenStatus: 'generated',
-                imageGenImage: stored,
-                imageGenModel: preset.model,
-                imageGenPresetId: preset.id,
-                imageGenPresetName: preset.name,
-                imageGenGeneratedAt: generatedAt,
-                imageGenGallerySaved: gallerySaved,
-                imageGenFaceLock: faceLocked,
-            }));
+            await DB.updateMessageMetadata(m.id, (prev: any) => {
+                const originalPrompt = getImageGenOriginalPrompt({ content: m.content, metadata: prev });
+                return {
+                    ...(prev || {}),
+                    imageGenOriginalPrompt: originalPrompt,
+                    imageGenRawTag: (prev?.imageGenRawTag || (originalPrompt ? `[[IMAGE_GEN: ${originalPrompt}]]` : '')),
+                    imageGenPrompt: description,
+                    imageGenStatus: 'generated',
+                    imageGenImage: stored,
+                    imageGenModel: preset.model,
+                    imageGenPresetId: preset.id,
+                    imageGenPresetName: preset.name,
+                    imageGenGeneratedAt: generatedAt,
+                    imageGenGallerySaved: gallerySaved,
+                    imageGenFaceLock: faceLocked,
+                };
+            });
             setSavedDescription(description);
             setGeneratedImage(stored);
         } catch (err: any) {
