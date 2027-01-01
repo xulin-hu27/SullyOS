@@ -15,7 +15,7 @@ import {
 } from './redpacket';
 import { normalizeAssistantEmojiFormatting } from '../assistantActionFormat';
 import { extractHtmlBlocks } from '../htmlPrompt';
-import { extractImageGenPrompts } from '../imageGenPresets';
+import { extractImageGenPrompts, buildImageGenCardMetadata } from '../imageGenPresets';
 import { resolveEmojiForSend } from '../applyAssistantPostProcessing';
 import { ChatParser } from '../chatParser';
 import { bilingualBubbleContent, hasVisibleBubbleText, normalizeTranslationTags, normalizeVoiceTags } from '../sanitize';
@@ -209,8 +209,7 @@ export async function dispatchMemberActions(actions: DirectorAction[], ctx: Disp
                     type: 'image_gen_card',
                     content: prompt,
                     metadata: {
-                        imageGenPrompt: prompt,
-                        imageGenStatus: 'pending',
+                        ...buildImageGenCardMetadata(prompt),
                         ...(psycheMeta || {}),
                     },
                 });
