@@ -45,7 +45,7 @@ import { safeFetchJson } from './safeApi';
 import { withReasoningEffort } from './reasoningEffort';
 import { isTruncatedCompletionAtOutputLimit } from './outputLimit';
 import { extractHtmlBlocks } from './htmlPrompt';
-import { extractImageGenPrompts } from './imageGenPresets';
+import { extractImageGenPrompts, buildImageGenCardMetadata } from './imageGenPresets';
 import {
     AgenticToolCtx,
     parseDiaryDate,
@@ -1881,8 +1881,7 @@ export async function applyAssistantPostProcessing(
                         content: prompt,
                         metadata: {
                             ...(mcdInheritMeta || {}),
-                            imageGenPrompt: prompt,
-                            imageGenStatus: 'pending',
+                            ...buildImageGenCardMetadata(prompt),
                         },
                     } as any));
                     imageGenShown = true;

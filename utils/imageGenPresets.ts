@@ -6,7 +6,7 @@ import { fetchLlm } from './anthropicApi';
 import { extractModelIds } from './modelList';
 import { IMAGE_GEN_STORAGE_KEY } from './imageGenPrompt';
 import { getBlobForRef, isBlobRef } from './blobRef';
-import type { CharacterProfile } from '../types';
+import type { CharacterProfile, Message } from '../types';
 
 export { IMAGE_GEN_STORAGE_KEY };
 export const IMAGE_GEN_CHANGE_EVENT = 'sully-image-gen-presets-changed';
@@ -68,6 +68,66 @@ export const DEFAULT_IMAGE_GEN_MODELS: readonly string[] = [
 
 /** 全局匹配 [[IMAGE_GEN: 画面描述]]，兼容全角冒号。 */
 const IMAGE_GEN_TAG_PATTERN = /\[\[IMAGE_GEN\s*[:：]\s*([\s\S]*?)\]\]/gi;
+
+const IMAGE_GEN_SINGLE_TAG = /\[\[IMAGE_GEN\s*[:：]\s*([\s\S]*?)\]\]/i;
+
+/**
+ * 创建 image_gen_card 时的初始 metadata：除当前描述外额外保留原始画面描述与原始标签，
+ * 这样即使用户生图时修改过描述、或后续清理图片结果，也能无损还原到初始卡片。
+ */
+export function buildImageGenCardMetadata(prompt: string, base: Record<string, any> = {}): Record<string, any> {
+  const text = String(prompt || '').trim();
+  return {
+    ...(base || {}),
+    imageGenPrompt: text,
+    imageGenOriginalPrompt: text,
+    imageGenRawTag: text ? `[[IMAGE_GEN: ${text}]]` : '',
+    imageGenStatus: 'pending',
+  };
+}
+
+/** 读取图片卡片最初未生图时的画面描述（新消息优先读 imageGenOriginalPrompt，旧消息回退原正文）。 */
+export function getImageGenOriginalPrompt(message: Pick<Message, 'content' | 'metadata'>): string {
+  const meta = message.metadata || {};
+  const original = typeof meta.imageGenOriginalPrompt === 'string' ? meta.imageGenOriginalPrompt.trim() : '';
+  if (original) return original;
+  if (typeof meta.imageGenRawTag === 'string') {
+    const matched = meta.imageGenRawTag.match(IMAGE_GEN_SINGLE_TAG);
+    const fromTag = matched?.[1]?.trim();
+    if (fromTag) return fromTag;
+  }
+  const content = String(message.content || '').trim();
+  const contentMatched = content.match(IMAGE_GEN_SINGLE_TAG);
+  if (contentMatched?.[1]?.trim()) return contentMatched[1].trim();
+  if (content) return content;
+  return typeof meta.imageGenPrompt === 'string' ? meta.imageGenPrompt.trim() : '';
+}
+
+/** 该 IMAGE_GEN 消息是否已经生成过图片（仅此时在「消息操作」里显示「重新生成」）。 */
+export function isImageGenMessageGenerated(message?: Pick<Message, 'type' | 'metadata'> | null): boolean {
+  if (!message || message.type !== 'image_gen_card') return false;
+  const meta = message.metadata || {};
+  return meta.imageGenStatus === 'generated'
+    || (typeof meta.imageGenImage === 'string' && meta.imageGenImage.trim().length > 0);
+}
+
+/** 清掉已生成图片相关的 metadata，把消息还原成未生图的初始卡片状态。 */
+export function buildResetImageGenMetadata(prev: any, fallbackPrompt = ''): Record<string, any> {
+  const meta = { ...(prev || {}) };
+  const originalPrompt = getImageGenOriginalPrompt({ content: fallbackPrompt, metadata: meta });
+  delete meta.imageGenImage;
+  delete meta.imageGenModel;
+  delete meta.imageGenPresetId;
+  delete meta.imageGenPresetName;
+  delete meta.imageGenGeneratedAt;
+  delete meta.imageGenGallerySaved;
+  delete meta.imageGenFaceLock;
+  meta.imageGenPrompt = originalPrompt;
+  meta.imageGenOriginalPrompt = originalPrompt;
+  meta.imageGenRawTag = originalPrompt ? `[[IMAGE_GEN: ${originalPrompt}]]` : (typeof meta.imageGenRawTag === 'string' ? meta.imageGenRawTag : '');
+  meta.imageGenStatus = 'pending';
+  return meta;
+}
 
 const isAspectRatio = (value: unknown): value is ImageGenAspectRatio =>
   typeof value === 'string' && IMAGE_GEN_SIZE_OPTIONS.some(option => option.value === value);
