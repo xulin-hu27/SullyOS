@@ -1,5 +1,6 @@
 import { buildHtmlPrompt } from './htmlPrompt';
 import { buildImageGenPrompt, isImageGenAvailable } from './imageGenPrompt';
+import { buildLocationTagPrompt } from './locationShare';
 import { buildThinkingChainPrompt, type ThinkingChainSettings } from './thinkingChainPrompt';
 import { normalizeTranslationLangLabel } from './translationLang';
 
@@ -16,6 +17,8 @@ export function buildChatOutputStylePrompt(input: {
     sarEnvelopeActive?: boolean;
     /** 应用内点单/助手等非角色对话不注入生图能力；不传则按本地是否配置了生图预设自动判断。 */
     imageGenEnabled?: boolean;
+    /** 群聊等已单独注入位置卡片说明的场景可关闭，避免重复拼接。 */
+    locationShareEnabled?: boolean;
 }) {
     const { translationConfig, htmlMode, thinkingChain, sarEnvelopeActive } = input;
     const char = { name: input.charName };
@@ -63,6 +66,11 @@ export function buildChatOutputStylePrompt(input: {
     const imageGenActive = input.imageGenEnabled ?? isImageGenAvailable();
     if (imageGenActive) {
         prompt += `\n\n${buildImageGenPrompt()}`;
+    }
+
+    // ── 5.6 位置分享卡片 [[LOCATION: 地点名称|详细地址]] ──
+    if (input.locationShareEnabled !== false) {
+        prompt += `\n\n${buildLocationTagPrompt()}`;
     }
 
     // ── 6. 思考链提示词 ───────────────────────────────────

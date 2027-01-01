@@ -157,6 +157,11 @@ function summarizeGroupMsgContent(m: Message): string {
     switch (m.type) {
         case 'image': return '[图片]';
         case 'image_gen_card': return meta.imageGenImage ? '[图片]' : '[图片卡片]';
+        case 'location_card': {
+            const locName = typeof meta.locationName === 'string' ? meta.locationName.trim() : '';
+            const locAddress = typeof meta.locationAddress === 'string' ? meta.locationAddress.trim() : '';
+            return `[位置：${locName || String(m.content || '').split(/\r?\n/)[0] || '未知地点'}${locAddress ? `｜${locAddress}` : ''}]`;
+        }
         case 'emoji': return '[表情]';
         case 'interaction': return '[戳了戳]';
         // 转账保持轻占位符, 不迁 [[记录:TRANSFER]] —— 这里是别人对话的背景叙述, 整片都是
@@ -1479,6 +1484,14 @@ ${xhsEnabled ? `${[notionEnabled, feishuEnabled, notionNotesEnabled].filter(Bool
                     content = exposed
                         ? `${timeStr}（${uName} 把 ta 偷偷"窥视"到的、你${whenPhrase}「${tMeta.activity || '某个时段'}」时的样子发给了你——也就是说，${whenPhrase}那会儿，${uName} 一直在旁边悄悄观察你。下面就是 ta 看到的、你当时真实在做的事：）\n${beat}\n（你这下知道自己${whenPhrase}那会儿被看到了。可以在对话里自然地有所反应——害羞、好奇、嗔怪、或装作不在意都行，但别逐字复述上面的内容；也不必非得立刻提起。）`
                         : `${timeStr}（这是你${whenPhrase}「${tMeta.activity || '某个时段'}」时真实在做的事，你自己当然记得——下面是当时的画面：）\n${beat}\n（注意：你**并不知道** ${uName} 看到过这一幕，别表现得像被人观察或偷看。这只是你自己那段时间的记忆，聊到相关话题时能自然对得上即可，不必主动提起。）`;
+                }
+                else if ((m.type as string) === 'location_card') {
+                    const locName = typeof (m.metadata as any)?.locationName === 'string' ? m.metadata.locationName.trim() : '';
+                    const locAddress = typeof (m.metadata as any)?.locationAddress === 'string' ? m.metadata.locationAddress.trim() : '';
+                    const fallbackLines = String(m.content || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                    const name = locName || fallbackLines[0] || '未知地点';
+                    const address = locAddress || fallbackLines.slice(1).join('\n');
+                    content = `${timeStr}（系统记录：${m.role === 'user' ? '用户' : '你'}分享了一个位置卡片——地点名称：${name}${address ? `；详细位置：${address}` : ''}。这只是历史位置信息，已进入上下文；不要复述本行说明。）`;
                 }
                 else if ((m.type as string) === 'image_gen_card') {
                     // 生图卡片：只把画面描述和是否已被用户点开告诉模型，避免把图片数据/卡片结构塞回上下文

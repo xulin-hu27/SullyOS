@@ -23,6 +23,7 @@ import { getXhsCardDisplay } from './xhsCardDisplay';
 import {secretNoteContext} from './secretNote';
 import {friendFeedShareContext} from './friendFeedShareContext';
 import { formatSARModuleEventsForContext } from './vrWorld/sarModuleRuntime';
+import { formatLocationCardForContext } from './locationShare';
 
 /**
  * 总结器只在输入确实含 SAR 双轨记录时收到这段硬边界；普通聊天/总结提示词保持原样。
@@ -130,6 +131,7 @@ export function normalizeMessageContent(
     // 纯视觉类给占位；语音优先使用配套转写，避免把音频资源地址送进上下文。
     if (type === 'image') return '[图片]';
     if (type === 'emoji') return '[表情包]';
+    if (type === 'location_card') return formatLocationCardForContext(msg);
     if (type === 'voice') {
         const transcript = getVoiceTranscript(msg);
         return transcript ? `[语音转写] ${transcript}` : '[语音]';

@@ -46,6 +46,7 @@ import { withReasoningEffort } from './reasoningEffort';
 import { isTruncatedCompletionAtOutputLimit } from './outputLimit';
 import { extractHtmlBlocks } from './htmlPrompt';
 import { extractImageGenPrompts, buildImageGenCardMetadata } from './imageGenPresets';
+import { extractLocationCards, buildLocationCardMetadata, formatLocationMessageContent } from './locationShare';
 import {
     AgenticToolCtx,
     parseDiaryDate,
@@ -103,6 +104,10 @@ export function buildReplySnapshotContent(msg: { type?: string; content: string 
     if (msg.type === 'image_gen_card') {
         const prompt = content.trim();
         return prompt ? `[图片卡片] ${prompt.length > 10 ? prompt.slice(0, 10) + '...' : prompt}` : '[图片卡片]';
+    }
+    if (msg.type === 'location_card') {
+        const name = trimmed.split(/\r?\n/)[0] || '';
+        return name ? `[位置] ${name.length > 10 ? name.slice(0, 10) + '...' : name}` : '[位置]';
     }
     // 正文是写给模型的整段文字，截前几个字没有意义，用列表里那句摘要
     if (msg.type === 'social_card' || msg.type === 'social_profile_card') return chatPreviewText({ type: msg.type, content });
@@ -1891,6 +1896,32 @@ export async function applyAssistantPostProcessing(
                 } catch (e) {
                     ctx.replyRun?.check();
                     console.error('[ImageGen] 落库 image_gen_card 失败', e);
+                }
+            }
+        }
+
+        // ─── Step 4.6: 位置卡片 [[LOCATION: 地点名称|详细地址]] ───
+        if (/\[\[LOCATION\s*[:：]/i.test(aiContent)) {
+            const { locations, cleanedContent } = extractLocationCards(aiContent);
+            aiContent = cleanedContent;
+            for (const loc of locations) {
+                try {
+                    await replyStep(async () => persistMessage({
+                        charId: char.id,
+                        role: 'assistant',
+                        type: 'location_card',
+                        content: formatLocationMessageContent(loc.name, loc.address),
+                        metadata: {
+                            ...(mcdInheritMeta || {}),
+                            ...buildLocationCardMetadata(loc.name, loc.address, 'ai'),
+                        },
+                    } as any));
+                    spokeAny = true;
+                    setMessages(await replyStep(readRefreshTail));
+                    await replyStep(async () => new Promise(r => setTimeout(r, 300)));
+                } catch (e) {
+                    ctx.replyRun?.check();
+                    console.error('[Location] 落库 location_card 失败', e);
                 }
             }
         }
