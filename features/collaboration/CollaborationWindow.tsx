@@ -61,6 +61,8 @@ import type { CollaborationInlineSpan } from './markdown';
 import { parseCollaborationRichOutput, resolveCollaborationEmoji, sanitizeCollaborationRichOutputSource } from './richOutput';
 import { canSynthesizeSpeech, providerUsesRawVoiceMarkup, synthesizeSpeechDetailed } from '../../utils/ttsRouter';
 import { CollaborationStore } from './store';
+import { clearCollaborationDraft, hasCollaborationDraft, readCollaborationDraft, writeCollaborationDraft } from './drafts';
+import { COLLABORATION_WORK_STATUS_META, resolveCollaborationWorkStatus, resolveSessionWorkStatus, type CollaborationWorkStatus } from './workStatus';
 import { lastTurnUserMessage, setLiveTurn, useLiveTurns } from './liveTurns';
 import GenerationStatus from '../../components/os/GenerationStatus';
 import { generationText, useGeneration } from '../../hooks/useGeneration';
@@ -376,8 +378,17 @@ const CollaborationEntryChooser: React.FC<{
   onNew: () => void;
   onHistory: () => void;
 }> = ({ character, sessions, onNew, onHistory }) => {
-  const activeCount = sessions.filter(session => !session.archivedAt).length;
+  const activeSessions = sessions.filter(session => !session.archivedAt);
+  const activeCount = activeSessions.length;
   const archivedCount = sessions.length - activeCount;
+  const statusCounts = activeSessions.reduce<Record<CollaborationWorkStatus, number>>((counts, session) => {
+    const status = resolveSessionWorkStatus(session, {
+      running: getGenerationState(turnKey(session.id)).status === 'running',
+      hasDraft: hasCollaborationDraft(session.charId || character.id, session.id),
+    });
+    counts[status] += 1;
+    return counts;
+  }, { in_progress: 0, unfinished: 0, completed: 0 });
   return (
     <div className="collab-entry-chooser flex flex-1 flex-col overflow-y-auto px-6 pb-10 pt-12 sm:px-10 short:pb-5 short:pt-4">
       <div className="mx-auto flex min-h-full short:shrink-0 w-full max-w-xl flex-col justify-center">
@@ -403,7 +414,12 @@ const CollaborationEntryChooser: React.FC<{
             <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-slate-200 text-slate-600"><List size={22} weight="bold" /></span>
             <span className="min-w-0 flex-1">
               <span className="block text-[17px] font-semibold text-slate-800">选择旧记录</span>
-              <span className="mt-1 block text-sm text-slate-500">{activeCount} 个进行中{archivedCount > 0 ? ` · ${archivedCount} 个已归档` : ''}</span>
+              <span className="mt-1 block text-sm text-slate-500">
+                {activeCount > 0
+                  ? `已完成 ${statusCounts.completed} · 进行中 ${statusCounts.in_progress} · 未完成 ${statusCounts.unfinished}`
+                  : '还没有旧记录'}
+                {archivedCount > 0 ? ` · ${archivedCount} 个已归档` : ''}
+              </span>
             </span>
             <span className="text-xl text-slate-300 transition-transform group-hover:translate-x-1">→</span>
           </button>
@@ -557,8 +573,6 @@ const ApiSettingsPanel: React.FC<{
   latestDraftRef.current = draft;
   const latestOnSaveRef = useRef(onSave);
   latestOnSaveRef.current = onSave;
-  const cssDirtyRef = useRef(false);
-  const cssSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 外部预设或全局连接刷新时，同步已关联模式的最新快照（不打断正在输入的自定义 CSS）
   useEffect(() => {
@@ -577,69 +591,80 @@ const ApiSettingsPanel: React.FC<{
   const profile = draft[mode];
   const previewAvatar = user.perCharAvatars?.[character.id] || user.avatar || character.avatar;
 
-  const persistSnapshot = useCallback((nextDraft: CollaborationSettings, note = '已自动保存') => {
-    const stamped: CollaborationSettings = { ...nextDraft, id: 'main', updatedAt: Date.now() };
-    latestDraftRef.current = stamped;
-    setAutoSaveNote(note);
-    void latestOnSaveRef.current(stamped, { silent: true });
-  }, []);
+  const savedAppearance = {
+    uiTheme: settings.uiTheme || 'sully',
+    customCss: settings.customCss || '',
+    avatarMode: settings.avatarMode || 'theme',
+    avatarStyle: settings.avatarStyle || 'circle',
+  };
+  const savedAppearanceRef = useRef(savedAppearance);
+  savedAppearanceRef.current = savedAppearance;
+  // 主题、自定义 CSS 和头像只先在设置页里预览/编辑；点「保存外观」才持久化，返回则恢复原样式。
+  const appearanceDirty = draft.uiTheme !== savedAppearance.uiTheme
+    || (draft.customCss || '') !== savedAppearance.customCss
+    || (draft.avatarMode || 'theme') !== savedAppearance.avatarMode
+    || (draft.avatarStyle || 'circle') !== savedAppearance.avatarStyle;
 
   const commitDraftChange = useCallback(
-    (updater: (previous: CollaborationSettings) => CollaborationSettings, note = '已自动保存') => {
+    (updater: (previous: CollaborationSettings) => CollaborationSettings, note = '已自动保存', options?: { includeAppearance?: boolean }) => {
       const next = updater(latestDraftRef.current);
-      const stamped: CollaborationSettings = { ...next, id: 'main', updatedAt: Date.now() };
-      latestDraftRef.current = stamped;
-      setDraft(stamped);
+      const now = Date.now();
+      // 其他设置自动保存时，把还没保存的主题/CSS/头像预览挡在持久化之外，避免顺手带进去
+      const persisted: CollaborationSettings = {
+        ...next,
+        ...(options?.includeAppearance ? {} : savedAppearanceRef.current),
+        id: 'main',
+        updatedAt: now,
+      };
+      const local: CollaborationSettings = { ...next, id: 'main', updatedAt: now };
+      latestDraftRef.current = local;
+      setDraft(local);
       setAutoSaveNote(note);
-      void latestOnSaveRef.current(stamped, { silent: true });
+      void latestOnSaveRef.current(persisted, { silent: true });
     },
     [],
   );
 
-  const flushCssIfValid = useCallback((cssText: string) => {
-    if (cssSaveTimerRef.current) {
-      clearTimeout(cssSaveTimerRef.current);
-      cssSaveTimerRef.current = null;
-    }
-    if (!cssDirtyRef.current) return;
-    const check = validateCollaborationCss(cssText);
-    if (!check.isValid) return;
-    cssDirtyRef.current = false;
-    persistSnapshot({ ...latestDraftRef.current, customCss: cssText });
-  }, [persistSnapshot]);
+  const patchDraftOnly = useCallback(
+    (updater: (previous: CollaborationSettings) => CollaborationSettings, note = '有未保存的外观修改') => {
+      const next = updater(latestDraftRef.current);
+      latestDraftRef.current = next;
+      setDraft(next);
+      setAutoSaveNote(note);
+    },
+    [],
+  );
 
-  useEffect(() => () => {
-    if (cssSaveTimerRef.current) {
-      clearTimeout(cssSaveTimerRef.current);
-      cssSaveTimerRef.current = null;
+  const saveAppearance = () => {
+    const current = latestDraftRef.current;
+    if (!validateCollaborationCss(current.customCss || '').isValid) {
+      notify('自定义 CSS 校验未通过，未保存外观', 'error');
+      return;
     }
-    if (cssDirtyRef.current) {
-      const cssText = latestDraftRef.current.customCss || '';
-      if (validateCollaborationCss(cssText).isValid) {
-        cssDirtyRef.current = false;
-        const stamped: CollaborationSettings = { ...latestDraftRef.current, id: 'main', updatedAt: Date.now() };
-        void latestOnSaveRef.current(stamped, { silent: true });
-      }
-    }
-  }, []);
+    const stamped: CollaborationSettings = { ...current, id: 'main', updatedAt: Date.now() };
+    latestDraftRef.current = stamped;
+    setDraft(stamped);
+    setAutoSaveNote('外观已保存');
+    onPreviewTheme(stamped.uiTheme || 'sully');
+    void latestOnSaveRef.current(stamped);
+  };
 
   const handleClose = () => {
-    flushCssIfValid(latestDraftRef.current.customCss || '');
+    if (appearanceDirty) {
+      setDraft(previous => ({
+        ...previous,
+        uiTheme: savedAppearance.uiTheme,
+        customCss: savedAppearance.customCss,
+        avatarMode: savedAppearance.avatarMode,
+        avatarStyle: savedAppearance.avatarStyle,
+      }));
+      notify('已放弃未保存的外观修改，恢复使用前样式', 'info');
+    }
     onClose();
   };
 
   const handleCssChange = (customCss: string) => {
-    cssDirtyRef.current = true;
-    setDraft(previous => {
-      const next = { ...previous, customCss };
-      latestDraftRef.current = next;
-      return next;
-    });
-    if (cssSaveTimerRef.current) clearTimeout(cssSaveTimerRef.current);
-    cssSaveTimerRef.current = setTimeout(() => {
-      cssSaveTimerRef.current = null;
-      flushCssIfValid(customCss);
-    }, 500);
+    patchDraftOnly(previous => ({ ...previous, customCss }));
   };
 
   const handleCommitSlot = (targetMode: CollaborationMode, nextSlot: DialogueApiConfig | undefined) => {
@@ -678,8 +703,7 @@ const ApiSettingsPanel: React.FC<{
           draft={draft}
           onClose={() => setBeautyOpen(false)}
           onApplied={appearance => {
-            cssDirtyRef.current = false;
-            commitDraftChange(previous => ({ ...previous, ...appearance }));
+            commitDraftChange(previous => ({ ...previous, ...appearance }), '外观已应用', { includeAppearance: true });
             onAppearanceApplied(appearance);
             onPreviewTheme(appearance.uiTheme);
           }}
@@ -693,9 +717,20 @@ const ApiSettingsPanel: React.FC<{
           <h2 className="text-[15px] font-semibold text-slate-800">协同设置</h2>
           <p className="text-xs text-slate-500">界面与聊天感知全局生效；API 按协同模式独立配置 · 自动保存</p>
         </div>
-        <span className="rounded-full bg-slate-100 px-3 py-1.5 text-[11px] font-medium text-slate-500">
-          {autoSaveNote || '自动保存'}
-        </span>
+        {appearanceDirty ? (
+          <button
+            type="button"
+            onClick={saveAppearance}
+            disabled={!cssValidation.isValid}
+            className="shrink-0 rounded-full bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-40 active:scale-[.98]"
+          >
+            保存外观
+          </button>
+        ) : (
+          <span className="rounded-full bg-slate-100 px-3 py-1.5 text-[11px] font-medium text-slate-500">
+            {autoSaveNote || '自动保存'}
+          </span>
+        )}
       </header>
 
       <div className="sully-side-bleed short-kb:hidden border-b border-slate-200/70 bg-white px-5 pt-3">
@@ -782,6 +817,28 @@ const ApiSettingsPanel: React.FC<{
                   </button>
                 </label>
               </div>
+              <label className="block">
+                <span className="mb-2 block text-xs font-semibold text-slate-500">协同输出上限（max_tokens）</span>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  inputMode="numeric"
+                  placeholder="留空：跟随当前连接或接口默认"
+                  value={profile.outputLimit ?? ''}
+                  onChange={event => {
+                    const raw = event.target.value.trim();
+                    if (!raw) {
+                      patchProfileImmediate({ outputLimit: undefined });
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    if (Number.isFinite(parsed) && parsed > 0) patchProfileImmediate({ outputLimit: Math.floor(parsed) });
+                  }}
+                  className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 outline-none focus:border-slate-400"
+                />
+                <span className="mt-1.5 block text-[11px] leading-5 text-slate-500">仅用于协同工作的模型请求与归档总结，按填写的数值发送；留空时跟随所选连接（跟随聊天 API 时不额外设限）。</span>
+              </label>
               <button
                 type="button"
                 onClick={copyModeToPeer}
@@ -806,7 +863,7 @@ const ApiSettingsPanel: React.FC<{
                     type="button"
                     aria-pressed={active}
                     onClick={() => {
-                      commitDraftChange(previous => ({ ...previous, uiTheme: item.id }));
+                      patchDraftOnly(previous => ({ ...previous, uiTheme: item.id }), '主题预览中，点「保存外观」生效');
                       onPreviewTheme(item.id);
                     }}
                     className={`rounded-2xl border px-3 py-3 text-left transition-all active:scale-[.98] ${active ? 'collab-theme-selected border-slate-800 bg-white shadow-sm' : 'border-slate-200 bg-white/65'}`}
@@ -832,19 +889,12 @@ const ApiSettingsPanel: React.FC<{
             <div className="mb-3 flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-xs font-semibold text-slate-600">自定义 CSS</h3>
-                <p className="mt-0.5 text-xs leading-5 text-slate-500">叠加在所选风格之上，校验通过后自动保存并应用。设置页保留官方样式，便于修改和恢复。</p>
+                <p className="mt-0.5 text-xs leading-5 text-slate-500">叠加在所选风格之上，校验通过后点「保存外观」应用并持久化；未保存就返回会恢复使用前的样式。</p>
               </div>
               <button
                 type="button"
                 disabled={!draft.customCss}
-                onClick={() => {
-                  cssDirtyRef.current = false;
-                  if (cssSaveTimerRef.current) {
-                    clearTimeout(cssSaveTimerRef.current);
-                    cssSaveTimerRef.current = null;
-                  }
-                  commitDraftChange(previous => ({ ...previous, customCss: '' }));
-                }}
+                onClick={() => patchDraftOnly(previous => ({ ...previous, customCss: '' }))}
                 className="relative before:absolute before:-inset-y-3 before:-inset-x-2 before:content-[''] shrink-0 text-xs text-slate-500 disabled:opacity-35"
               >
                 清空 CSS
@@ -889,7 +939,7 @@ const ApiSettingsPanel: React.FC<{
                     <button
                       key={value}
                       type="button"
-                      onClick={() => commitDraftChange(previous => ({ ...previous, avatarMode: value }))}
+                      onClick={() => patchDraftOnly(previous => ({ ...previous, avatarMode: value }))}
                       className={`min-w-0 px-1 py-3 text-xs font-semibold transition-colors ${active ? 'bg-slate-900 text-white' : 'text-slate-500 active:bg-slate-50'}`}
                     >
                       {label}
@@ -909,7 +959,7 @@ const ApiSettingsPanel: React.FC<{
                       key={value}
                       type="button"
                       disabled={(draft.avatarMode || 'theme') === 'none'}
-                      onClick={() => commitDraftChange(previous => ({ ...previous, avatarStyle: value }))}
+                      onClick={() => patchDraftOnly(previous => ({ ...previous, avatarStyle: value }))}
                       className={`flex min-h-[76px] flex-col items-center justify-center gap-1.5 bg-white py-2 transition-colors disabled:opacity-35 ${active ? 'text-slate-900' : 'text-slate-500 active:bg-slate-50'}`}
                     >
                       <span className={`overflow-hidden ring-2 ${size} ${radius} ${active ? 'ring-slate-800' : 'ring-slate-200'}`}>
@@ -1648,6 +1698,7 @@ const SessionDrawer: React.FC<{
                 <div className="flex items-center gap-2">
                   <span className={`h-2 w-2 rounded-full ${session.mode === 'immersive' ? 'bg-indigo-500' : 'bg-slate-400'}`} />
                   <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-700">{session.title}</span>
+                  <SessionWorkStatusBadge session={session} />
                   <span className="text-[11px] text-slate-500">{new Date(session.updatedAt).toLocaleDateString([], { month: 'numeric', day: 'numeric' })}</span>
                 </div>
                 <SessionPreview session={session} />
@@ -1674,6 +1725,31 @@ const SessionDrawer: React.FC<{
       </aside>
     </>
   );
+};
+
+const CollaborationStatusBadge: React.FC<{ status: CollaborationWorkStatus; className?: string }> = ({ status, className = '' }) => {
+  const meta = COLLABORATION_WORK_STATUS_META[status];
+  const toneClass = meta.tone === 'progress'
+    ? 'bg-indigo-50 text-indigo-600'
+    : meta.tone === 'unfinished'
+      ? 'bg-amber-50 text-amber-600'
+      : 'bg-emerald-50 text-emerald-700';
+  return (
+    <span data-work-status={status} className={`collab-work-status inline-flex shrink-0 items-center rounded-full border border-current/25 px-2 py-0.5 text-[10px] font-semibold leading-4 ${toneClass} ${className}`}>
+      {meta.label}
+    </span>
+  );
+};
+
+/** 列表里每个作品/窗口的进度状态：正在生成、还留着草稿、未完成或已完成。 */
+const SessionWorkStatusBadge: React.FC<{ session: CollaborationSession }> = ({ session }) => {
+  const { running, failure } = useGeneration(turnKey(session.id));
+  const status = resolveSessionWorkStatus(session, {
+    running,
+    failed: !!failure,
+    hasDraft: hasCollaborationDraft(session.charId, session.id),
+  });
+  return <CollaborationStatusBadge status={status} />;
 };
 
 /** 窗口列表那一行的第二行：这个窗口的回复正在生成、没生成出来，或最后一条消息的预览。 */
@@ -1776,6 +1852,12 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
   const makerSavingRef = useRef(false);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [requestedOutputFormat, setRequestedOutputFormat] = useState<CollaborationArtifactFormat | null>(null);
+  const draftRef = useRef('');
+  draftRef.current = draft;
+  const requestedOutputFormatRef = useRef<CollaborationArtifactFormat | null>(null);
+  requestedOutputFormatRef.current = requestedOutputFormat;
+  const pendingAttachmentsRef = useRef<PendingAttachment[]>([]);
+  pendingAttachmentsRef.current = pendingAttachments;
   const [uploadStatus, setUploadStatus] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [actionDialog, setActionDialog] = useState<CollaborationDialogState | null>(null);
@@ -1864,6 +1946,7 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
     if (open) return;
     collaborationAudioRef.current?.pause();
     setPlayingVoiceId(null);
+    setPreviewTheme(null);
     actionDialogRef.current?.resolve('cancel');
     actionDialogRef.current = null;
     setActionDialog(null);
@@ -1884,6 +1967,21 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
     () => sessions.find(session => session.id === activeSessionId) || null,
     [sessions, activeSessionId],
   );
+
+  /** 把当前窗口的输入框、交付格式和待发附件写进按窗口隔离的草稿存储。 */
+  const persistComposerDraft = useCallback((sessionId: string | null, overrides: {
+    text?: string;
+    outputFormat?: CollaborationArtifactFormat | null;
+    attachments?: CollaborationAttachment[];
+  } = {}) => {
+    if (!sessionId) return;
+    const text = overrides.text !== undefined ? overrides.text : draftRef.current;
+    const outputFormat = overrides.outputFormat !== undefined ? overrides.outputFormat : requestedOutputFormatRef.current;
+    const attachments = overrides.attachments !== undefined
+      ? overrides.attachments
+      : pendingAttachmentsRef.current.map(item => item.attachment);
+    writeCollaborationDraft(character.id, sessionId, { text, outputFormat, attachments });
+  }, [character.id]);
 
   const visibleEmojiLibrary = useMemo(() => {
     const visibleCategories = emojiCategories.filter(category => (
@@ -2026,6 +2124,34 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
     return () => { cancelled = true; };
   }, [activeSessionId]);
 
+  // 刷新页面或切换窗口后，按「角色 + 窗口」恢复各自的输入框、交付格式和待发附件草稿。
+  useEffect(() => {
+    if (!loaded) return;
+    const sessionId = activeSessionId;
+    if (!sessionId) {
+      setDraft('');
+      setRequestedOutputFormat(null);
+      setPendingAttachments([]);
+      return;
+    }
+    const stored = readCollaborationDraft(character.id, sessionId);
+    setDraft(stored?.text || '');
+    setRequestedOutputFormat(stored?.outputFormat ?? null);
+    if (!stored?.attachments?.length) {
+      setPendingAttachments([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all(stored.attachments.map(async attachment => {
+      const blob = await CollaborationStore.getAsset(attachment.assetId).catch(() => null);
+      return blob ? { attachment, blob } : null;
+    })).then(rows => {
+      if (cancelled || activeSessionIdRef.current !== sessionId) return;
+      setPendingAttachments(rows.filter((row): row is PendingAttachment => Boolean(row)));
+    });
+    return () => { cancelled = true; };
+  }, [activeSessionId, character.id, loaded]);
+
   useEffect(() => {
     const node = scrollRef.current;
     if (!node) return;
@@ -2047,7 +2173,11 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
     setActiveSessionId(session.id);
     setMessageRows([]);
     setDraft('');
+    draftRef.current = '';
     setPendingAttachments([]);
+    pendingAttachmentsRef.current = [];
+    setRequestedOutputFormat(null);
+    requestedOutputFormatRef.current = null;
     setShowModePicker(false);
     setShowEntryChooser(false);
     setDrawerOpen(false);
@@ -2173,6 +2303,7 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
     stopGeneration(turnKey(session.id));
     stopGeneration(archiveKey(session.id));
     await CollaborationStore.deleteSession(session.id);
+    clearCollaborationDraft(character.id, session.id);
     trackEvent('删除协同窗口');
     const next = sessions.filter(item => item.id !== session.id);
     setSessions(previous => previous.filter(item => item.id !== session.id));
@@ -2237,6 +2368,7 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
   const handleFiles = async (files: FileList | null) => {
     if (!files?.length) return;
     let acceptedCount = 0;
+    let nextPending = [...pendingAttachmentsRef.current];
     for (const file of Array.from(files)) {
       try {
         setUploadStatus(`正在读取 ${file.name}`);
@@ -2277,7 +2409,12 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
           extractedText,
           pageCount,
         };
-        setPendingAttachments(previous => [...previous, { attachment, blob }]);
+        // 选好就先落库，刷新页面后还能按草稿里的附件记录把文件本体找回来
+        await CollaborationStore.saveAsset({ id: attachment.assetId, blob, createdAt: attachment.createdAt });
+        nextPending = [...nextPending, { attachment, blob }];
+        pendingAttachmentsRef.current = nextPending;
+        setPendingAttachments(nextPending);
+        persistComposerDraft(activeSessionIdRef.current, { attachments: nextPending.map(item => item.attachment) });
         acceptedCount += 1;
       } catch (error: any) {
         console.warn('[协同工作] 选择的文件未能读取', error);
@@ -2359,6 +2496,8 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
     try {
       await updateSession(activeSession.id, { makerKind: next.makerKind, updatedAt: Date.now() });
       setDraft(next.draft);
+      draftRef.current = next.draft;
+      persistComposerDraft(activeSession.id, { text: next.draft });
       if (next.makerKind) trackEvent('选择协同制作类型', { 类型: analyticsMakerKind(next.makerKind) });
       else notify('已取消制作，后续不再附加制作要求', 'info');
     } catch {
@@ -2371,6 +2510,8 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
 
   const changeComposerDraft = (value: string) => {
     setDraft(value);
+    draftRef.current = value;
+    persistComposerDraft(activeSessionIdRef.current, { text: value });
     if (!value.trim() && activeSession?.makerKind && !isGenerating) void chooseMaker(undefined, value);
   };
 
@@ -2489,8 +2630,8 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
         // touched; the current request uses liveChatContext directly instead.
         chatContextSnapshot: undefined,
         updatedAt: Date.now(),
-        // 重新生成没成时旧回复还在，预览照旧
-        ...(replacedMessages.length ? {} : { lastMessagePreview: collaborationMessagePreview(latestUserMessage) }),
+        // 重新生成没成时旧回复还在，预览和完成状态照旧
+        ...(replacedMessages.length ? {} : { lastMessagePreview: collaborationMessagePreview(latestUserMessage), lastMessageRole: 'user' as const }),
       }));
       if (!startedSession) return;
 
@@ -2542,7 +2683,7 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
         message: assistantMessage,
         assets: generatedAssets,
         replacedIds: replacedMessages.map(message => message.id),
-        patch: { updatedAt: assistantMessage.createdAt, lastMessagePreview: collaborationMessagePreview(assistantMessage) },
+        patch: { updatedAt: assistantMessage.createdAt, lastMessagePreview: collaborationMessagePreview(assistantMessage), lastMessageRole: 'assistant' },
       });
       if (!committed) return;
       showSession(committed);
@@ -2593,12 +2734,21 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
     };
     await persistPendingAttachments();
     await CollaborationStore.saveMessage(userMessage);
+    await updateSession(activeSession.id, {
+      updatedAt: now,
+      lastMessagePreview: collaborationMessagePreview(userMessage),
+      lastMessageRole: 'user' as const,
+    });
     // 刚换过来的窗口可能还没读完消息，上文以库里的为准。
     const nextMessages = await CollaborationStore.listMessages(activeSession.id);
     if (activeSessionIdRef.current === activeSession.id) setMessageRows(nextMessages);
     setDraft('');
+    draftRef.current = '';
     setPendingAttachments([]);
+    pendingAttachmentsRef.current = [];
     setRequestedOutputFormat(null);
+    requestedOutputFormatRef.current = null;
+    clearCollaborationDraft(character.id, activeSession.id);
 
     await generateCollaborationReply(activeSession, nextMessages, userMessage);
   };
@@ -2695,7 +2845,7 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
       const updatedSession = await CollaborationStore.commitTurn({
         sessionId: activeSession.id,
         message: updatedMessage,
-        patch: { updatedAt: Date.now(), lastMessagePreview: collaborationMessagePreview(latestMessage) },
+        patch: { updatedAt: Date.now(), lastMessagePreview: collaborationMessagePreview(latestMessage), lastMessageRole: latestMessage.role },
       });
       if (!updatedSession) throw new Error('该协同窗口已不存在');
       showSession(updatedSession);
@@ -2754,6 +2904,7 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
     await updateSession(activeSession.id, {
       updatedAt: Date.now(),
       lastMessagePreview: collaborationMessagePreview(lastMessage),
+      lastMessageRole: lastMessage?.role,
     });
     if (libraryOpen) void refreshLibrary();
     trackEvent('删除协同消息', { 范围: message.role === 'user' ? '整轮' : '单条' });
@@ -2838,6 +2989,15 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
     : streamingRichOutput.emojiNames.length > 0
       ? '正在发送表情包…'
       : '正在制作作品…';
+  const activeWorkStatus: CollaborationWorkStatus | null = activeSession
+    ? resolveCollaborationWorkStatus({
+      running: isGenerating || getGenerationState(archiveKey(activeSession.id)).status === 'running',
+      failed: !!generation.failure,
+      hasDraft: Boolean(draft.trim()) || pendingAttachments.length > 0,
+      lastMessageRole: activeSession.lastMessageRole,
+      lastMessagePreview: activeSession.lastMessagePreview,
+    })
+    : null;
 
   if (!open) return null;
 
@@ -2867,6 +3027,7 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
             <div className="flex items-center gap-1.5">
               <span className="collab-session-title truncate text-[13px] font-semibold text-slate-800">{activeSession?.title || (showEntryChooser ? '协同工作' : '新的协同')}</span>
               {activeSession && <span className={`collab-session-dot h-1.5 w-1.5 shrink-0 rounded-full ${activeSession.mode === 'immersive' ? 'bg-indigo-500' : 'bg-slate-400'}`} />}
+              {activeWorkStatus && <CollaborationStatusBadge status={activeWorkStatus} className="collab-header-status" />}
             </div>
             <p className="collab-header-meta truncate text-[10px] text-slate-500">{activeSession ? `${character.name} · ${MODE_LABELS[activeSession.mode]} · ${chatContextLabel}${chatReadReceipt?.sessionId === activeSession.id ? ` · 本次读取 ${chatReadReceipt.count} 条` : ''}${activeSession.makerKind ? ` · ${COLLABORATION_MAKER_MAP[activeSession.makerKind].shortLabel}` : ''}` : showEntryChooser ? '新建或继续一项协同' : '选择协同模式'}</p>
           </div>
@@ -2902,7 +3063,7 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
                 <p className="mt-2 text-sm leading-relaxed text-slate-500">{uiThemeSpec.emptyDescription.replace('角色', character.name)}</p>
                 <div className="collab-empty-starters mt-8 flex flex-wrap justify-center gap-2">
                   {['帮我整理这份文件', '制作一份 PDF'].map(starter => (
-                    <button key={starter} type="button" onClick={() => setDraft(starter)} className="collab-empty-starter rounded-full border border-white/80 bg-white/70 px-3.5 py-2 text-xs text-slate-600 shadow-sm backdrop-blur-sm active:scale-95">{starter}</button>
+                    <button key={starter} type="button" onClick={() => { setDraft(starter); draftRef.current = starter; persistComposerDraft(activeSessionIdRef.current, { text: starter }); }} className="collab-empty-starter rounded-full border border-white/80 bg-white/70 px-3.5 py-2 text-xs text-slate-600 shadow-sm backdrop-blur-sm active:scale-95">{starter}</button>
                   ))}
                   <button type="button" onClick={() => setMakerOpen(true)} className="collab-empty-starter collab-accent-chip rounded-full border border-indigo-200 bg-indigo-50/90 px-3.5 py-2 text-xs font-semibold text-indigo-600 shadow-sm active:scale-95">制作可安装作品</button>
                 </div>
@@ -2949,7 +3110,12 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
               <button type="button" onClick={() => setMakerOpen(true)} disabled={isGenerating} className="collab-primary-action flex shrink-0 items-center gap-1.5 rounded-full bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"><Plus size={12} weight="bold" />制作</button>
               <select
                 value={requestedOutputFormat || ''}
-                onChange={event => setRequestedOutputFormat((event.target.value || null) as CollaborationArtifactFormat | null)}
+                onChange={event => {
+                  const next = (event.target.value || null) as CollaborationArtifactFormat | null;
+                  setRequestedOutputFormat(next);
+                  requestedOutputFormatRef.current = next;
+                  persistComposerDraft(activeSessionIdRef.current, { outputFormat: next });
+                }}
                 disabled={isGenerating}
                 aria-label="选择文件交付格式"
                 title="支持 Word、PDF、Markdown、纯文本、HTML 和 JSON"
@@ -2968,7 +3134,12 @@ const CollaborationWindow: React.FC<CollaborationWindowProps> = ({
                   <div key={item.attachment.id} className="flex max-w-[220px] shrink-0 items-center gap-2 rounded-xl bg-slate-100 px-3 py-2">
                     {isPicture(item.attachment) ? <PendingPicture blob={item.blob} onOpen={() => viewPicture(item.blob, item.attachment.name)} /> : <FileText size={16} className="shrink-0 text-indigo-500" />}
                     <span className="truncate text-[11px] text-slate-600">{item.attachment.name}</span>
-                    <button type="button" onClick={() => setPendingAttachments(previous => previous.filter(pending => pending.attachment.id !== item.attachment.id))} className="-my-2 -ml-2 -mr-3 grid h-10 w-10 shrink-0 place-items-center text-slate-500"><X size={13} /></button>
+                    <button type="button" onClick={() => {
+                      const next = pendingAttachmentsRef.current.filter(pending => pending.attachment.id !== item.attachment.id);
+                      pendingAttachmentsRef.current = next;
+                      setPendingAttachments(next);
+                      persistComposerDraft(activeSessionIdRef.current, { attachments: next.map(pending => pending.attachment) });
+                    }} className="-my-2 -ml-2 -mr-3 grid h-10 w-10 shrink-0 place-items-center text-slate-500"><X size={13} /></button>
                   </div>
                 ))}
                 {uploadStatus && <div className="flex shrink-0 items-center gap-2 rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-500"><SpinnerGap size={14} className="animate-spin" />{uploadStatus}</div>}

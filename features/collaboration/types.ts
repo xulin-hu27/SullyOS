@@ -86,6 +86,8 @@ export interface CollaborationSession {
   updatedAt: number;
   archivedAt?: number;
   lastMessagePreview?: string;
+  /** 最后一条已保存消息的角色，用于在列表与打开的窗口中判断作品进度状态。 */
+  lastMessageRole?: CollaborationMessageRole;
   /** Focused-mode baseline; live ChatApp rows and task memory are rebuilt per send. */
   contextSnapshot?: string;
   /** Old focused snapshots contain the thinking rules that applied when the window was created. */
@@ -117,6 +119,8 @@ export interface CollaborationApiProfile {
   apiKey: string;
   model: string;
   maxTokens?: number;
+  /** 协同工作单独设置的输出上限（max_tokens）；留空则按连接来源决定是否跟随。 */
+  outputLimit?: number;
   reasoningEffort?: import('../../utils/reasoningEffort').ReasoningEffort;
   presetId?: string;
   presetFp?: string;
