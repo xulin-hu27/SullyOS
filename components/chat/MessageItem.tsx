@@ -14,6 +14,8 @@ import ChatSendProgress from './ChatSendProgress';
 import OutputLimitNote from './OutputLimitNote';
 import CustomAppChatOpenButton from '../customApps/CustomAppChatOpenButton';
 import AppShortcutCard from './AppShortcutCard';
+import InviteCard from './InviteCard';
+import { readCharInvite } from '../../utils/charInviteCard';
 import { customAppShortcutCardView } from '../../utils/customApps/shortcuts';
 import { isCustomAppMessage } from '../../utils/customApps/chatMessage';
 import { outputLimitTruncatedHint } from '../../utils/outputLimit';
@@ -3018,6 +3020,11 @@ const MessageItem = React.memo(({
         return commonLayout(<LocationCardView m={m} isUser={isUser} charName={charName} />);
     }
 
+    if (m.type === 'invite_card') {
+        if (!readCharInvite(m)) return null;
+        return commonLayout(<InviteCard message={m} selectionMode={selectionMode} />);
+    }
+
     if (m.type === 'html_card') {
         const meta: any = m.metadata || {};
         const html: string = (typeof meta.htmlSource === 'string' && meta.htmlSource) ? meta.htmlSource : '';
@@ -3811,6 +3818,7 @@ const MessageItem = React.memo(({
            prev.msg.metadata?.reviewStatus === next.msg.metadata?.reviewStatus &&
            prev.msg.metadata?.status === next.msg.metadata?.status &&
            prev.msg.metadata?.receipt === next.msg.metadata?.receipt &&
+           prev.msg.metadata?.invite?.status === next.msg.metadata?.invite?.status &&
            prev.msg.metadata?.thinkingChain === next.msg.metadata?.thinkingChain &&
            prev.msg.metadata?.thinkingChainTranslation?.source === next.msg.metadata?.thinkingChainTranslation?.source &&
            prev.msg.metadata?.thinkingChainTranslation?.text === next.msg.metadata?.thinkingChainTranslation?.text &&
